@@ -1,13 +1,13 @@
 import {
+    addComputedDependent,
     checkSources,
     clearSources,
     createSourceEntry,
     currentComputing,
-    DepsSet,
+    type DepsSet,
+    EMPTY_DEPS,
     endTracking,
     globalVersion,
-    makeLive,
-    noopGetter,
     setTracked,
     startTracking,
     tracked,
@@ -27,25 +27,19 @@ export function computedRead<T>(self: ReactiveNode): T {
         // Inline tracking for computed dependencies
         const consumerSources = currentComputing.$_sources;
         const skipIndex = currentComputing.$_skipped;
-        const deps = self.$_deps;
         const existing = consumerSources[skipIndex];
         const noSource = existing === undefined;
 
-        if (noSource || existing.$_dependents !== deps) {
+        if (noSource || existing.$_source !== self) {
             if (!noSource) {
                 clearSources(currentComputing, skipIndex);
             }
-            // Push source entry - version will be updated after source computes
-            // Uses shared createSourceEntry factory for V8 hidden class monomorphism
-            consumerSources.push(createSourceEntry(deps as DepsSet<ReactiveNode>, self, 0, undefined, undefined));
+            // A computed source is identified by its node. Its dependents set may be allocated later.
+            consumerSources.push(createSourceEntry(self, self, 0, undefined, undefined));
 
             // Only register with source if we're live
             if ((currentComputing.$_flags & (Flag.EFFECT | Flag.LIVE)) !== 0) {
-                (deps as DepsSet<ReactiveNode>).add(currentComputing);
-                // If source computed is not live, make it live
-                if ((self.$_flags & Flag.LIVE) === 0) {
-                    makeLive(self);
-                }
+                addComputedDependent(self, currentComputing);
             }
         }
         // Mark that this node has computed sources (for version update loop optimization)
@@ -91,7 +85,7 @@ export function computedRead<T>(self: ReactiveNode): T {
                     const sourceNode = source.$_node; // Extract once at loop start
                     if (sourceNode === undefined) {
                         // State source - check if deps version changed
-                        const currentDepsVersion = (source.$_dependents as DepsSet<ReactiveNode>).$_version as number;
+                        const currentDepsVersion = (source.$_source as DepsSet<ReactiveNode>).$_version as number;
                         if (source.$_version !== currentDepsVersion) {
                             // Deps version changed, check if actual value reverted (primitives only)
                             const storedValue = source.$_storedValue;
@@ -221,7 +215,7 @@ export function computedRead<T>(self: ReactiveNode): T {
 export const computed = <T>(getter: () => T, equals: (a: T, b: T) => boolean = Object.is): Computed<T> => {
     const node = {
         $_sources: [],
-        $_deps: new DepsSet<ReactiveNode>(noopGetter),
+        $_deps: EMPTY_DEPS,
         $_flags: Flag.DIRTY,
         $_skipped: 0,
         $_version: 0,

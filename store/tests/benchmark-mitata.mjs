@@ -57,20 +57,20 @@ for (const [name, entries] of registry) {
             for (const entry of entries) {
                 const { framework, setup, run: runFn, iterations } = entry;
                 bench(framework.name, function* () {
-                    let cleanup = framework.withBuild(() => setup(framework));
+                    let cleanup = setup && framework.withBuild(() => setup(framework));
                     // Warmup a few iterations to mirror original benchmark behavior.
                     for (let i = 0; i < 3; i++) runFn();
                     if (cleanup && typeof cleanup === 'function') cleanup();
-                    framework.cleanup();
+                    if (setup) framework.cleanup();
 
-                    cleanup = framework.withBuild(() => setup(framework));
+                    cleanup = setup && framework.withBuild(() => setup(framework));
 
                     yield () => {
                         for (let i = 0; i < iterations; i++) runFn();
                     };
 
                     if (cleanup && typeof cleanup === 'function') cleanup();
-                    framework.cleanup();
+                    if (setup) framework.cleanup();
                 });
             }
         });

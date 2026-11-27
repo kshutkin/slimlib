@@ -1,4 +1,4 @@
-import { batchedAddNew, checkSources, clearSources, DepsSet, endTracking, noopGetter, scheduleFlush, startTracking, tracked } from './core';
+import { batchedAddNew, checkSources, clearSources, EMPTY_DEPS, endTracking, scheduleFlush, startTracking, tracked } from './core';
 import { cycleMessage, registerEffect, unregisterEffect, warnIfNoActiveScope } from './debug';
 import { type DisposerNode, registerDisposer, unlinkDisposer } from './disposer-list';
 import { Flag } from './flags';
@@ -149,7 +149,7 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
 
     // Create effect node as a plain object with IDENTICAL initial field types
     // as computed nodes to ensure V8 hidden class monomorphism (Fix #2):
-    //   $_deps:   new DepsSet() (Set object, same as computed — never used for effects)
+    //   $_deps:   shared empty DepsSet (never used for effects)
     //   $_fn:     runner (function, same as computed's getter)
     //   $_equals: Object.is (function, same as computed's equality comparator)
     //
@@ -157,7 +157,7 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
     // $_stamp: creation order counter for effect scheduling
     node = {
         $_sources: [],
-        $_deps: new DepsSet<ReactiveNode>(noopGetter),
+        $_deps: EMPTY_DEPS,
         $_flags: Flag.DIRTY | Flag.EFFECT,
         $_skipped: 0,
         $_version: 0,

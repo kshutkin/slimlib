@@ -11,7 +11,8 @@ export type EffectDisposer = (flag?: typeof skipScopeRemoval) => void;
  * Properties are initialized for both types to ensure consistent hidden class.
  */
 export type SourceEntry = {
-    $_dependents: Set<ReactiveNode>;
+    // Stable source identity: the dependents set for a direct source, or the computed node.
+    $_source: Set<ReactiveNode> | ReactiveNode;
     $_node: ReactiveNode | undefined;
     $_version: number;
     $_getter: undefined | (() => unknown);
@@ -34,7 +35,7 @@ export type SourceEntry = {
  *   $_stamp  — Computed: last seen globalVersion (fast-path cache). Effect: creation order (scheduling).
  *   $_fn     — Computed: getter function. Effect: runner function.
  *   $_equals — Computed: equality comparator. Effect: Object.is (unused, for hidden class monomorphism).
- *   $_deps   — Computed: set of dependent consumers. Effect: empty DepsSet (unused, for hidden class monomorphism).
+ *   $_deps   — Shared empty set until the first live subscription. Effects always keep the empty set.
  *   $_version — Computed: value change counter. Effect: 0 (unused).
  */
 export type ReactiveNode = {

@@ -432,10 +432,10 @@ const results = new Map();
 // (e.g. a mitata-based runner) via setRunImpl().
 async function defaultRunImpl(framework, name, setup, run, iterations = 1) {
     // Warmup
-    let cleanup = framework.withBuild(() => setup(framework));
+    let cleanup = setup && framework.withBuild(() => setup(framework));
     for (let i = 0; i < 3; i++) run();
     if (cleanup && typeof cleanup === 'function') cleanup();
-    framework.cleanup();
+    if (setup) framework.cleanup();
 
     if (globalThis.gc) {
         gc();
@@ -445,14 +445,14 @@ async function defaultRunImpl(framework, name, setup, run, iterations = 1) {
     // Run benchmark
     let fastestTime = Infinity;
     for (let attempt = 0; attempt < 5; attempt++) {
-        cleanup = framework.withBuild(() => setup(framework));
+        cleanup = setup && framework.withBuild(() => setup(framework));
 
         const start = performance.now();
         for (let i = 0; i < iterations; i++) run();
         const end = performance.now();
 
         if (cleanup && typeof cleanup === 'function') cleanup();
-        framework.cleanup();
+        if (setup) framework.cleanup();
 
         if (globalThis.gc) {
             gc();
@@ -991,6 +991,36 @@ async function createComputations(framework) {
     );
 }
 
+async function createEffects(framework) {
+    const COUNT = 10_000;
+
+    // Time creation, first execution, and disposal as one batch so repeated runs
+    // can use a fresh owner and release every effect before starting the next batch.
+    await runBenchmark(framework, 'createEffects', undefined, () => {
+        const disposers = [];
+        let runs = 0;
+        try {
+            framework.withBatch(() => {
+                framework.withBuild(() => {
+                    const source = framework.signal(0);
+                    const observe = () => {
+                        source.read();
+                        ++runs;
+                    };
+                    for (let i = 0; i < COUNT; i++) {
+                        const dispose = framework.effect(observe);
+                        if (typeof dispose === 'function') disposers.push(dispose);
+                    }
+                });
+            });
+            if (runs !== COUNT) throw new Error(`Expected ${COUNT} initial effect runs, got ${runs}`);
+        } finally {
+            for (const dispose of disposers) dispose();
+            framework.cleanup();
+        }
+    });
+}
+
 async function updateSignals(framework) {
     let s;
     let disposers;
@@ -1265,6 +1295,7 @@ const benchmarks = [
     sourceInsertion,
     createSignals,
     createComputations,
+    createEffects,
     updateSignals,
     // CellX
     cellx1000,

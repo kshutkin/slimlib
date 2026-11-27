@@ -45,6 +45,9 @@ export class DepsSet<T> extends Set<T> {
     }
 }
 
+// A computed gets its own set on its first live subscription. Effects keep this shared empty set.
+export const EMPTY_DEPS = new DepsSet<ReactiveNode>(noopGetter);
+
 /**
  * Factory for creating source entries (unified allocation site).
  *
@@ -54,20 +57,20 @@ export class DepsSet<T> extends Set<T> {
  * causing V8 to assign different hidden classes and making all property
  * accesses on source entries polymorphic.
  *
- * @param dependents - The DepsSet tracking dependents of this source
+ * @param source - Stable identity of this source: the DepsSet or the computed node
  * @param node - The source ReactiveNode (undefined for state/signal sources)
  * @param version - Initial version number
  * @param getter - Value getter (undefined for computed sources)
  * @param storedValue - Observed direct-source value (undefined for computed sources)
  */
 export const createSourceEntry = (
-    dependents: DepsSet<ReactiveNode>,
+    source: DepsSet<ReactiveNode> | ReactiveNode,
     node: ReactiveNode | undefined,
     version: number,
     getter: undefined | (() => unknown),
     storedValue: unknown
 ): SourceEntry => ({
-    $_dependents: dependents,
+    $_source: source,
     $_node: node,
     $_version: version,
     $_getter: getter,
@@ -158,11 +161,32 @@ export const makeLive = (node: ReactiveNode): void => {
     node.$_flags |= Flag.LIVE;
     const nodeSources = node.$_sources;
     for (let i = 0, len = nodeSources.length; i < len; ++i) {
-        const { $_dependents, $_node: sourceNode } = nodeSources[i] as SourceEntry;
-        $_dependents.add(node);
-        if (sourceNode !== undefined && (sourceNode.$_flags & (Flag.EFFECT | Flag.LIVE)) === 0) {
-            makeLive(sourceNode);
+        const { $_source, $_node: sourceNode } = nodeSources[i] as SourceEntry;
+        if (sourceNode === undefined) {
+            ($_source as Set<ReactiveNode>).add(node);
+        } else {
+            addComputedDependent(sourceNode, node);
         }
+    }
+};
+
+export const addComputedDependent = (source: ReactiveNode, consumer: ReactiveNode): void => {
+    let deps = source.$_deps;
+    if (deps === EMPTY_DEPS) {
+        deps = source.$_deps = new DepsSet<ReactiveNode>(noopGetter);
+    }
+    deps.add(consumer);
+    if ((source.$_flags & Flag.LIVE) === 0) {
+        makeLive(source);
+    }
+};
+
+const removeDependent = (source: SourceEntry, consumer: ReactiveNode): void => {
+    const node = source.$_node;
+    const deps = node === undefined ? (source.$_source as Set<ReactiveNode>) : node.$_deps;
+    deps.delete(consumer);
+    if (node !== undefined && (node.$_flags & (Flag.EFFECT | Flag.LIVE)) === Flag.LIVE && deps.size === 0) {
+        makeNonLive(node);
     }
 };
 
@@ -175,16 +199,7 @@ export const makeNonLive = (node: ReactiveNode): void => {
     node.$_flags &= ~Flag.LIVE;
     const nodeSources = node.$_sources;
     for (let i = 0, len = nodeSources.length; i < len; ++i) {
-        const { $_dependents, $_node: sourceNode } = nodeSources[i] as SourceEntry;
-        $_dependents.delete(node);
-        // Check: has Flag.LIVE but not Flag.EFFECT (effects never become non-live)
-        if (
-            sourceNode !== undefined &&
-            (sourceNode.$_flags & (Flag.EFFECT | Flag.LIVE)) === Flag.LIVE &&
-            (sourceNode.$_deps as Set<ReactiveNode>).size === 0
-        ) {
-            makeNonLive(sourceNode);
-        }
+        removeDependent(nodeSources[i] as SourceEntry, node);
     }
 };
 
@@ -202,25 +217,17 @@ export const clearSources = (node: ReactiveNode, fromIndex = 0): void => {
     }
 
     for (let i = fromIndex, len = nodeSources.length; i < len; ++i) {
-        const { $_dependents, $_node: sourceNode } = nodeSources[i] as SourceEntry;
+        const source = nodeSources[i] as SourceEntry;
+        const identity = source.$_source;
 
-        // Check if this deps is retained (exists in kept portion) - avoid removing shared deps
+        // A source can appear more than once in the retained part of the array.
         let retained = false;
         for (let j = 0; j < fromIndex && !retained; ++j) {
-            retained = (nodeSources[j] as SourceEntry).$_dependents === $_dependents;
+            retained = (nodeSources[j] as SourceEntry).$_source === identity;
         }
 
         if (!retained) {
-            // Always remove from deps to prevent stale notifications
-            $_dependents.delete(node);
-            // If source is a computed and we're live, check if it became non-live
-            if (
-                sourceNode !== undefined &&
-                (sourceNode.$_flags & (Flag.EFFECT | Flag.LIVE)) === Flag.LIVE &&
-                (sourceNode.$_deps as Set<ReactiveNode>).size === 0
-            ) {
-                makeNonLive(sourceNode);
-            }
+            removeDependent(source, node);
         }
     }
     nodeSources.length = fromIndex;
@@ -284,7 +291,7 @@ export const trackStateDependency = <T>(deps: DepsSet<ReactiveNode>, cachedValue
     const existing = sourcesArray[skipIndex];
     const noSource = existing === undefined;
 
-    if (noSource || existing.$_dependents !== deps) {
+    if (noSource || existing.$_source !== deps) {
         const previous = skipIndex === 0 ? undefined : sourcesArray[skipIndex - 1];
         // Detach the old suffix before a repeated read returns to user code.
         if (!noSource) {
@@ -293,7 +300,7 @@ export const trackStateDependency = <T>(deps: DepsSet<ReactiveNode>, cachedValue
         // Only coalesce identical observations; writes between reads must remain visible.
         if (
             previous !== undefined &&
-            previous.$_dependents === deps &&
+            previous.$_source === deps &&
             previous.$_version === deps.$_version &&
             Object.is(previous.$_storedValue, cachedValue)
         ) {
@@ -437,7 +444,7 @@ export const checkSources = (sourcesArray: SourceEntry[]): boolean => {
         const sourceEntry = sourcesArray[i] as SourceEntry;
         const sourceNode = sourceEntry.$_node;
         if (sourceNode === undefined) {
-            if (sourceEntry.$_version !== (sourceEntry.$_dependents as DepsSet<ReactiveNode>).$_version) {
+            if (sourceEntry.$_version !== (sourceEntry.$_source as DepsSet<ReactiveNode>).$_version) {
                 tracked = prevTracked;
                 return true;
             }
