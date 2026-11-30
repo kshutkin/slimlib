@@ -40,9 +40,6 @@ const enum EffectOptionsValues {
  *    was active when `effect()` was called. This holds for the first run
  *    and every subsequent re-run, so sub-scopes and grandchild effects
  *    default-parent to the creation scope consistently.
- *  - `EAGER` makes signal mutations that synchronously trigger an effect
- *    cycle visible at the call site. With `DEFERRED` they're noticed only
- *    once the flush runs.
  *  - Choosing `EAGER` does not change re-run semantics; only the first run is
  *    promoted from a microtask to inline execution. The dispose function
  *    and cleanup-return contract are identical between modes.

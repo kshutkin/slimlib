@@ -328,7 +328,7 @@ This is useful for frameworks that want a single root scope for all effects crea
 
 #### `flushEffects(): void`
 
-Immediately executes all pending effects without waiting for the next microtask. Useful for testing or when you need synchronous effect execution.
+Executes pending effects without waiting for the scheduler. If a flush is already running, the call returns immediately and requests another pass. The active flush runs that pass after its current batch, before the outer flush returns.
 
 ```js
 const store = state({ count: 0 });
@@ -361,6 +361,12 @@ setScheduler((callback) => setTimeout(callback, 0));
 // Or use requestAnimationFrame for UI updates
 setScheduler((callback) => requestAnimationFrame(callback));
 ```
+
+#### `setMaxFlushIterations(maxIterations: number): void`
+
+Sets the maximum number of consecutive effect batches before Store logs an error and drops the remaining queued effects. The default is `100`. Pass a positive safe integer. Development builds throw a `RangeError` for invalid limits.
+
+A batch counts as one iteration regardless of how many effects it contains. The count includes batches queued by running effects, even when the scheduler runs them in later microtasks. It resets when the queue drains. Short feedback loops can settle within the limit. A long chain of distinct effects can also reach the limit.
 
 ### Utilities
 

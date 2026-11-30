@@ -14,7 +14,7 @@
 
 import { computedRead } from './computed';
 import { Flag } from './flags';
-import { scheduler } from './globals';
+import { maxFlushIterations, scheduler } from './globals';
 import { unwrap } from './symbols';
 import type { ReactiveNode, SourceEntry } from './internal-types';
 
@@ -77,7 +77,16 @@ export const createSourceEntry = (
     $_storedValue: storedValue,
 });
 
-let flushScheduled = false;
+// biome-ignore lint/suspicious/noConstEnum: optimization
+const enum FlushFlag {
+    Scheduled = 1 << 0,
+    Flushing = 1 << 1,
+    SyncRequested = 1 << 2,
+    NeedsSort = 1 << 3,
+}
+
+let flushFlags = 0;
+let flushIterations = 0;
 
 /**
  * Global version counter - increments on every signal/state write
@@ -88,8 +97,6 @@ export let globalVersion = 1;
 export const batched: ReactiveNode[] = [];
 
 let lastAddedId = 0;
-
-let needsSort = false;
 
 // Computation tracking state
 export let currentComputing: ReactiveNode | undefined;
@@ -111,7 +118,7 @@ export const batchedAdd = (node: ReactiveNode): void => {
     const nodeId = node.$_stamp;
     // Track if we're adding out of order
     if (nodeId < lastAddedId) {
-        needsSort = true;
+        flushFlags |= FlushFlag.NeedsSort;
     }
     lastAddedId = nodeId;
     batched.push(node);
@@ -236,34 +243,53 @@ export const clearSources = (node: ReactiveNode, fromIndex = 0): void => {
 const compareEffectOrder = (a: ReactiveNode, b: ReactiveNode): number => a.$_stamp - b.$_stamp;
 
 /**
- * Execute all pending effects immediately
- * This function can be called to manually trigger all scheduled effects
- * before the next microtask
- * PULL PHASE: Executes batched effects, each effect pulls its dependencies
+ * Run pending effects without waiting for the scheduler.
+ * A call during an active flush requests another pass after the current batch.
  */
 export const flushEffects = (): void => {
-    flushScheduled = false;
-    // Collect nodes, only sort if effects were added out of order
-    // Use a copy of the array for execution to allow re-scheduling
-    const nodes = batched.slice();
-    batched.length = 0;
-
-    if (needsSort) {
-        nodes.sort(compareEffectOrder);
+    if ((flushFlags & FlushFlag.Flushing) !== 0) {
+        flushFlags |= FlushFlag.SyncRequested;
+        return;
     }
 
-    lastAddedId = 0;
-    needsSort = false;
+    do {
+        const batchFlags = flushFlags;
+        const len = batched.length;
+        flushFlags = FlushFlag.Flushing;
+        if (len === 0) break;
 
-    // Call $_fn on each node instead of calling nodes directly as functions
-    // This enables effect nodes to be plain objects (same hidden class as computed)
-    for (let i = 0, len = nodes.length; i < len; ++i) {
-        const node = nodes[i] as ReactiveNode;
-        try {
-            node.$_fn();
-        } catch (e) {
-            console.error(e);
+        // Separate the current batch from any work its effects queue.
+        const nodes = batched.slice();
+        batched.length = 0;
+        lastAddedId = 0;
+
+        if (flushIterations >= maxFlushIterations) {
+            for (let i = 0; i < len; ++i) {
+                // Dropped effects must be able to queue again on a later write.
+                (nodes[i] as ReactiveNode).$_flags &= ~(Flag.DIRTY | Flag.CHECK);
+            }
+            console.error(new Error('Maximum effect flush iterations exceeded.'));
+            break;
         }
+        ++flushIterations;
+
+        if ((batchFlags & FlushFlag.NeedsSort) !== 0) {
+            nodes.sort(compareEffectOrder);
+        }
+
+        for (let i = 0; i < len; ++i) {
+            try {
+                (nodes[i] as ReactiveNode).$_fn();
+            } catch (e) {
+                console.error(e);
+            }
+        }
+    } while ((flushFlags & FlushFlag.SyncRequested) !== 0);
+
+    flushFlags &= ~FlushFlag.Flushing;
+    // A deferred follow-up batch is still part of the same drain.
+    if (batched.length === 0) {
+        flushIterations = 0;
     }
 };
 
@@ -272,8 +298,8 @@ export const flushEffects = (): void => {
  * PUSH PHASE: Schedules the transition from push to pull phase
  */
 export const scheduleFlush = (): void => {
-    if (!flushScheduled && batched.length !== 0) {
-        flushScheduled = true;
+    if ((flushFlags & FlushFlag.Scheduled) === 0 && batched.length !== 0) {
+        flushFlags |= FlushFlag.Scheduled;
         scheduler(flushEffects);
     }
 };

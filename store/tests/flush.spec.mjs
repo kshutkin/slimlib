@@ -1,11 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { computed, effect, flushEffects, scope, setActiveScope, setScheduler, state } from '../src/index.js';
+import {
+    computed,
+    EffectOptions,
+    effect,
+    flushEffects,
+    scope,
+    setActiveScope,
+    setMaxFlushIterations,
+    setScheduler,
+    state,
+} from '../src/index.js';
 
 /** @type {ReturnType<typeof scope>} */
 let testScope;
 
-// Ensure scheduler is reset before/after each test to avoid cross-test pollution
+// Isolate scheduling and scopes between tests.
 beforeEach(() => {
     setScheduler(queueMicrotask);
     testScope = scope();
@@ -16,7 +26,9 @@ afterEach(() => {
     testScope();
     setActiveScope(undefined);
     flushEffects();
+    setMaxFlushIterations(100);
     setScheduler(queueMicrotask);
+    vi.restoreAllMocks();
 });
 
 describe('flushEffects', () => {
@@ -360,75 +372,175 @@ describe('setScheduler', () => {
         expect(log).toContain('value:2');
     });
 
-    it('re-entrant flushEffects with sync scheduler does not corrupt the current batch', () => {
-        // Regression test: if flushEffects uses a shared mutable buffer (e.g. double-buffer swap)
-        // instead of a copy, a re-entrant call (triggered by sync scheduler) could clear the
-        // buffer the outer call is still iterating, causing remaining effects to be skipped.
+    it('coalesces synchronous writes during a flush before running the next batch', () => {
         setScheduler(callback => callback());
 
         const store = state({ a: 0, b: 0 });
         /** @type {string[]} */
         const log = [];
 
-        // Effect 1: reads a, writes to b (triggers re-entrant flush via sync scheduler)
         effect(() => {
             const v = store.a;
             log.push(`effect1:${v}`);
             if (v === 1) {
-                store.b = 1; // triggers markNeedsCheck on effect2 → scheduleFlush → re-entrant flushEffects
+                store.b = 1;
+                store.b = 2;
+                store.b = 3;
+                log.push('effect1:finished');
             }
         });
 
-        // Effect 2: reads both a and b
         effect(() => {
-            log.push(`effect2:a=${store.a},b=${store.b}`);
+            log.push(`effect2:${store.a}`);
         });
 
-        // Effect 3: reads only a — must NOT be skipped by the re-entrant flush
         effect(() => {
-            log.push(`effect3:a=${store.a}`);
+            log.push(`effect3:${store.b}`);
         });
 
-        // Initial run
         log.length = 0;
-
-        // Trigger a change — sync scheduler causes immediate flushEffects.
-        // Inside that flush, effect1 writes store.b which triggers another flushEffects.
-        // All three effects must still run for the store.a change.
         store.a = 1;
 
-        expect(log).toContain('effect1:1');
-        expect(log).toContain('effect3:a=1');
-        // effect2 should have seen the change (possibly via the re-entrant flush or the outer one)
-        expect(log.some(entry => entry.startsWith('effect2:') && entry.includes('a=1'))).toBe(true);
+        expect(log).toEqual(['effect1:1', 'effect1:finished', 'effect2:1', 'effect3:3']);
     });
 
-    it('logs cycle error to console when effect modifies its own dependency with synchronous scheduler', () => {
-        // With a synchronous scheduler, if an effect modifies its own dependency during execution,
-        // the scheduler will immediately trigger flushEffects while the effect is still computing.
-        // This causes the cycle detection to fire because FLAG_COMPUTING is still set.
-        // The error is caught by flushEffects and logged to console.error.
+    it('keeps work queued during an asynchronous flush in the next microtask', async () => {
+        const store = state({ trigger: false, value: 0 });
+        const log = [];
+        effect(() => {
+            if (store.trigger) {
+                log.push('trigger');
+                store.value = 1;
+            }
+        });
+        effect(() => {
+            log.push(`value:${store.value}`);
+        });
+        await Promise.resolve();
+        log.length = 0;
+
+        store.trigger = true;
+        queueMicrotask(() => log.push('marker'));
+        await Promise.resolve();
+        await Promise.resolve();
+
+        expect(log).toEqual(['trigger', 'marker', 'value:1']);
+    });
+
+    it('lets a synchronous self-update settle within the flush limit', () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
 
         setScheduler(callback => callback());
 
         const store = state({ value: 0 });
+        const values = [];
 
-        // This effect reads and writes to the same state
-        // With sync scheduler, the write triggers markNeedsCheck -> scheduleFlush -> flushEffects
-        // The second flushEffects tries to run the same effect while it's still computing
         effect(() => {
             const v = store.value;
+            values.push(v);
             if (v < 3) {
-                store.value = v + 1; // This triggers cycle detection with sync scheduler
+                store.value = v + 1;
             }
         });
 
-        // The cycle error should be logged to console.error
-        expect(consoleError).toHaveBeenCalled();
-        expect(consoleError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
-        expect(consoleError.mock.calls[0]?.[0].message).toBe('Detected cycle in computations.');
+        expect(values).toEqual([0, 1, 2, 3]);
+        expect(consoleError).not.toHaveBeenCalled();
+    });
 
-        consoleError.mockRestore();
+    it.each(['inline', 'microtask'])('limits feedback across %s flush passes and recovers on a later write', async mode => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        setScheduler(mode === 'inline' ? callback => callback() : queueMicrotask);
+        setMaxFlushIterations(4);
+        const store = state({ a: 0, b: 0 });
+        const values = [];
+
+        effect(() => {
+            const a = store.a;
+            if (a > 0) {
+                values.push(`a:${a}`);
+                if (a < 10) store.b = a;
+            }
+        });
+        effect(() => {
+            const b = store.b;
+            if (b > 0) {
+                values.push(`b:${b}`);
+                store.a = b + 1;
+            }
+        });
+        flushEffects();
+
+        store.a = 1;
+        if (mode === 'microtask') await new Promise(resolve => setTimeout(resolve, 0));
+
+        expect(values).toEqual(['a:1', 'b:1', 'a:2', 'b:2']);
+        expect(consoleError).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                message: 'Maximum effect flush iterations exceeded.',
+            })
+        );
+
+        store.a = 10;
+        if (mode === 'microtask') await Promise.resolve();
+
+        expect(values.at(-1)).toBe('a:10');
+        expect(consoleError).toHaveBeenCalledTimes(1);
+    });
+
+    it('runs a manually requested follow-up after the current batch', async () => {
+        const store = state({ trigger: false, value: 0 });
+        const log = [];
+
+        effect(() => {
+            if (store.trigger) {
+                log.push('start');
+                store.value = 1;
+                flushEffects();
+                log.push('end');
+            }
+        });
+        effect(() => {
+            if (store.trigger) log.push('same batch');
+        });
+        effect(() => {
+            if (store.value === 1) log.push('follow-up');
+        });
+        flushEffects();
+
+        store.trigger = true;
+        flushEffects();
+
+        const expected = ['start', 'end', 'same batch', 'follow-up'];
+        expect(log).toEqual(expected);
+        await Promise.resolve();
+        expect(log).toEqual(expected);
+    });
+
+    it('retains the re-entry error when an eager first run manually flushes its own rerun', () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const store = state({ value: 0 });
+        const values = [];
+
+        effect(() => {
+            const value = store.value;
+            values.push(value);
+            if (value === 0) {
+                store.value = 1;
+                flushEffects();
+            }
+        }, EffectOptions.EAGER);
+
+        expect(values).toEqual([0]);
+        expect(consoleError).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({
+                message: 'Detected cycle in computations.',
+            })
+        );
+    });
+
+    it('validates the flush limit in development', () => {
+        for (const limit of [0, -1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+            expect(() => setMaxFlushIterations(limit)).toThrow(RangeError);
+        }
     });
 });

@@ -1,3 +1,5 @@
+import { DEV } from 'esm-env';
+
 import type { Scope } from './types';
 
 /**
@@ -27,4 +29,18 @@ export let scheduler: (callback: () => void) => void = queueMicrotask;
  */
 export const setScheduler = (newScheduler: (callback: () => void) => void): void => {
     scheduler = newScheduler;
+};
+
+export let maxFlushIterations = 100;
+
+/**
+ * Set the maximum number of consecutive effect batches before the queue is cleared.
+ * The limit includes follow-up batches executed by the scheduler.
+ * The default is 100. Development builds validate that the limit is a positive safe integer.
+ */
+export const setMaxFlushIterations = (maxIterations: number): void => {
+    if (DEV && (!Number.isSafeInteger(maxIterations) || maxIterations < 1)) {
+        throw new RangeError('Maximum flush iterations must be a positive safe integer.');
+    }
+    maxFlushIterations = maxIterations;
 };
