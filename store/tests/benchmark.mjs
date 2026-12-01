@@ -39,13 +39,25 @@ import {
     setScheduler,
     computed as slimlibComputed,
     effect as slimlibEffect,
-    flushEffects as slimlibFlush,
     signal as slimlibSignal,
     state as slimlibState,
 } from '../dist/index.mjs';
 
-// Use no-op scheduler since we call flush() manually in withBatch/withBuild
-setScheduler(() => {});
+// Settle each batch at the benchmark boundary using the work Store schedules.
+let pendingSlimlibFlush;
+setScheduler(flush => {
+    pendingSlimlibFlush = flush;
+});
+
+const withSlimlibBatch = fn => {
+    const result = fn();
+    while (pendingSlimlibFlush) {
+        const flush = pendingSlimlibFlush;
+        pendingSlimlibFlush = undefined;
+        flush();
+    }
+    return result;
+};
 
 const slimlibFramework = {
     name: '@slimlib/store',
@@ -58,15 +70,8 @@ const slimlibFramework = {
         return { read: () => c() };
     },
     effect: fn => slimlibEffect(fn),
-    withBatch: fn => {
-        fn();
-        slimlibFlush();
-    },
-    withBuild: fn => {
-        const r = fn();
-        slimlibFlush();
-        return r;
-    },
+    withBatch: withSlimlibBatch,
+    withBuild: withSlimlibBatch,
     cleanup: () => {},
 };
 
@@ -86,15 +91,8 @@ const slimlibFrameworkProxy = {
         return { read: () => c() };
     },
     effect: fn => slimlibEffect(fn),
-    withBatch: fn => {
-        fn();
-        slimlibFlush();
-    },
-    withBuild: fn => {
-        const r = fn();
-        slimlibFlush();
-        return r;
-    },
+    withBatch: withSlimlibBatch,
+    withBuild: withSlimlibBatch,
     cleanup: () => {},
 };
 

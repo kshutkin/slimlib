@@ -55,15 +55,10 @@ const slimlibJsx = await safeImport('@slimlib/jsx', () => import('../src/index.t
 const slimlibForEach = await safeImport('@slimlib/jsx/for-each', () => import('../src/for-each.ts'));
 const slimlibStore = await safeImport('@slimlib/store', () => import('@slimlib/store'));
 
-// @slimlib/jsx does not call flushEffects() internally — the library is
-// scheduler-agnostic and leaves commit timing to @slimlib/store's scheduler
-// (default: queueMicrotask). In a synchronous benchmark we must drain effects
-// manually. `drainSlimlib` is `let` so the sync-scheduler wrapper can swap it
-// for a no-op while it owns the scheduler; the default adapter always sees
-// the real drain function.
-let drainSlimlib = slimlibStore?.flushEffects ? () => slimlibStore.flushEffects() : () => {};
-const realDrainSlimlib = drainSlimlib;
-const noopDrainSlimlib = () => {};
+// Resolve queueMicrotask at scheduling time so the shared probe can drain
+// Store's scheduled work along with the other adapters' work.
+const scheduleSlimlibMicrotask = callback => queueMicrotask(callback);
+slimlibStore?.setScheduler(scheduleSlimlibMicrotask);
 
 const reactMod = await safeImport('react', () => import('react'));
 const reactDomClient = await safeImport('react-dom/client', () => import('react-dom/client'));
@@ -1362,7 +1357,6 @@ const slimlibAdapter =
                         },
                         state.c,
                     );
-                    drainSlimlib();
                 },
             },
             update1000: {
@@ -1382,12 +1376,10 @@ const slimlibAdapter =
                         },
                         c,
                     );
-                    drainSlimlib();
                     return { c, v, dispose };
                 },
                 run(state) {
                     state.v.set(state.v() + 1);
-                    drainSlimlib();
                 },
                 teardown(state) {
                     state.dispose?.();
@@ -1412,7 +1404,6 @@ const slimlibAdapter =
                     state.dispose?.();
                     resetContainer(state.c);
                     state.dispose = render(() => h(SlimDeepNode, { depth: DEEP_DEPTH, label: '0' }), state.c);
-                    drainSlimlib();
                 },
             },
             // deep-tree-update: Strategy B — reactive label at the root signal feeds every leaf.
@@ -1430,12 +1421,10 @@ const slimlibAdapter =
                         return h('div', null, children);
                     }
                     const dispose = render(() => h(DeepReactive, { depth: DEEP_DEPTH, suffix: '' }), c);
-                    drainSlimlib();
                     return { c, label, dispose };
                 },
                 run(state) {
                     state.label.set(state.label() === 'A' ? 'B' : 'A');
-                    drainSlimlib();
                 },
                 teardown(state) {
                     state.dispose?.();
@@ -1452,26 +1441,18 @@ const slimlibAdapter =
 
 // @slimlib/jsx (sync scheduler) ------------------------------------------
 // Wraps slimlibAdapter so each setup/run/teardown switches the @slimlib/store
-// scheduler to a synchronous one (fn => fn()) and restores the default
-// (queueMicrotask captured before any probe patching) afterwards. This lets
-// us measure the cost of skipping the default microtask batch without
-// affecting the default-scheduler @slimlib/jsx run.
+// scheduler to a synchronous one (fn => fn()) and restores microtask
+// batching afterwards.
 const slimlibSyncAdapter =
     slimlibAdapter &&
     slimlibStore &&
     (() => {
         const { setScheduler } = slimlibStore;
-        // Capture the original queueMicrotask before the probe ever patches it.
-        const defaultSched = queueMicrotask.bind(globalThis);
         const syncSched = fn => fn();
         function withSync(fn) {
             return function (...args) {
                 setScheduler(syncSched);
-                drainSlimlib = noopDrainSlimlib;
-                const restore = () => {
-                    setScheduler(defaultSched);
-                    drainSlimlib = realDrainSlimlib;
-                };
+                const restore = () => setScheduler(scheduleSlimlibMicrotask);
                 let returnedPromise = false;
                 try {
                     const r = fn.apply(this, args);
@@ -2375,13 +2356,11 @@ const slimlibForEachKeyed =
                                   ),
                               c
                           );
-                          drainSlimlib();
                           return { ctx: { items, dispose }, toggle: false };
                       },
                       run(state) {
                           state.toggle = !state.toggle;
                           state.ctx.items.set(state.toggle ? orderB : baseItems);
-                          drainSlimlib();
                       },
                       teardown(state) {
                           state.ctx.dispose?.();
@@ -2404,16 +2383,11 @@ const slimlibForEachKeyedSync =
     slimlibForEachKeyed && slimlibStore
         ? (() => {
               const { setScheduler } = slimlibStore;
-              const defaultSched = queueMicrotask.bind(globalThis);
               const syncSched = fn => fn();
               function withSync(fn) {
                   return function (...args) {
                       setScheduler(syncSched);
-                      drainSlimlib = noopDrainSlimlib;
-                      const restore = () => {
-                          setScheduler(defaultSched);
-                          drainSlimlib = realDrainSlimlib;
-                      };
+                      const restore = () => setScheduler(scheduleSlimlibMicrotask);
                       let returnedPromise = false;
                       try {
                           const r = fn.apply(this, args);
@@ -2636,8 +2610,7 @@ for (const adapter of allAdapters) {
     if (!spec || adapter.skip) continue;
     try {
         const state = spec.setup();
-        const maybe = spec.run(state);
-        if (maybe && typeof maybe.then === 'function') await maybe;
+        await spec.run(state);
         const got = state.c.querySelectorAll('span').length;
         if (got !== DEEP_LEAVES) {
             console.warn(`[bench] deep-tree probe: ${adapter.name} produced ${got} leaves, expected ${DEEP_LEAVES}`);
@@ -2672,8 +2645,7 @@ for (const adapter of allAdapters) {
     if (!spec || adapter.skip) continue;
     try {
         const state = spec.setup();
-        const maybe = spec.run(state);
-        if (maybe && typeof maybe.then === 'function') await maybe;
+        await spec.run(state);
         const spans = state.c.querySelectorAll('span');
         const text = spans[0]?.textContent ?? '';
         const leavesOk = spans.length === DEEP_LEAVES;
