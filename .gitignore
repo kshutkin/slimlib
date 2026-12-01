@@ -110,6 +110,8 @@ dist
 # Benchmark outputs
 .bench-browser/
 /jsx/results-browser-self.csv
+/jsx/results.csv
+/jsx/results-self.csv
 /store/results-self.csv
 # bundle-size scratch dir
 .bundle-size/

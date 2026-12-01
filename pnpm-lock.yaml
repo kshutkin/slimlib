@@ -120,9 +120,6 @@ importers:
       lit-html:
         specifier: ^3.3.2
         version: 3.3.2
-      mitata:
-        specifier: ^1.0.34
-        version: 1.0.34
       mithril:
         specifier: ^2.2.2
         version: 2.3.8
