@@ -7,9 +7,10 @@
  * Run with: node tests/benchmark.mjs
  *
  * Options:
- *   -n, --runs <number>   Number of times to rerun the entire benchmark (default: 1)
- *   -f, --file <path>     CSV file to save/compare results
- *   --self                Run only Slimlib Store with batched and sync scheduling
+ *   -n, --runs <number>      Number of measured suite runs (default: 1)
+ *   -w, --warmups <number>   Number of full warmup runs to discard (default: 10)
+ *   -f, --file <path>        CSV file to save/compare results
+ *   --self                   Run only Slimlib Store with batched and sync scheduling
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -1026,6 +1027,32 @@ const dynamicGraphConfigs = [
 
 export { benchmarks, dynamicGraph, dynamicGraphConfigs };
 
+async function runSuite(frameworks) {
+    for (const benchmark of benchmarks) {
+        process.stdout.write(`Running ${benchmark.name}...`);
+        for (const framework of frameworks) {
+            try {
+                await benchmark(framework);
+            } catch (e) {
+                console.error(`\n  Error in ${framework.name}: ${e.message}`);
+            }
+        }
+        console.log(' done');
+    }
+
+    for (const [name, ...benchArgs] of dynamicGraphConfigs) {
+        process.stdout.write(`Running ${name}...`);
+        for (const framework of frameworks) {
+            try {
+                await dynamicGraph(framework, name, ...benchArgs);
+            } catch (e) {
+                console.error(`\n  Error in ${framework.name}: ${e.message}`);
+            }
+        }
+        console.log(' done');
+    }
+}
+
 async function main() {
     // Parse command line arguments
     const { values: args } = parseArgs({
@@ -1034,6 +1061,11 @@ async function main() {
                 type: 'string',
                 short: 'n',
                 default: '1',
+            },
+            warmups: {
+                type: 'string',
+                short: 'w',
+                default: '10',
             },
             file: {
                 type: 'string',
@@ -1046,6 +1078,10 @@ async function main() {
     });
 
     const numRuns = Math.max(1, parseInt(args.runs, 10) || 1);
+    const numWarmups = Number(args.warmups);
+    if (!args.warmups.trim() || !Number.isSafeInteger(numWarmups) || numWarmups < 0) {
+        throw new RangeError('Warmup count must be a non-negative safe integer.');
+    }
     const outputFile = args.file;
     const frameworks = await getFrameworks(args.self);
 
@@ -1054,47 +1090,24 @@ async function main() {
     console.log('='.repeat(70));
     console.log('');
     console.log('Frameworks:', frameworks.map(f => f.name).join(', '));
-    console.log('Number of runs:', numRuns);
+    console.log('Number of warmup runs:', numWarmups);
+    console.log('Number of measured runs:', numRuns);
     if (outputFile) {
         console.log('Output file:', outputFile);
     }
     console.log('');
 
-    // Run benchmarks numRuns times
-    for (let run = 0; run < numRuns; run++) {
-        if (numRuns > 1) {
-            console.log(`\n--- Run ${run + 1} of ${numRuns} ---\n`);
-        }
+    for (let run = 1; run <= numWarmups; run++) {
+        console.log(`\n--- Warmup ${run} of ${numWarmups} ---\n`);
+        await runSuite(frameworks);
+    }
+    results.clear();
 
-        for (const benchmark of benchmarks) {
-            process.stdout.write(`Running ${benchmark.name}...`);
-            for (const framework of frameworks) {
-                try {
-                    await benchmark(framework);
-                } catch (e) {
-                    console.error(`\n  Error in ${framework.name}: ${e.message}`);
-                }
-            }
-            // Allow GC to run between benchmarks
-            // await new Promise(r => setImmediate(r));
-            // if (globalThis.gc) gc();
-            console.log(' done');
+    for (let run = 1; run <= numRuns; run++) {
+        if (numRuns > 1 || numWarmups > 0) {
+            console.log(`\n--- Run ${run} of ${numRuns} ---\n`);
         }
-
-        for (const [name, ...benchArgs] of dynamicGraphConfigs) {
-            process.stdout.write(`Running ${name}...`);
-            for (const framework of frameworks) {
-                try {
-                    await dynamicGraph(framework, name, ...benchArgs);
-                } catch (e) {
-                    console.error(`\n  Error in ${framework.name}: ${e.message}`);
-                }
-            }
-            // Allow GC to run between benchmarks
-            // await new Promise(r => setImmediate(r));
-            // if (globalThis.gc) gc();
-            console.log(' done');
-        }
+        await runSuite(frameworks);
     }
 
     const fwNames = frameworks.map(f => f.name);
@@ -1310,5 +1323,8 @@ async function main() {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-    main().catch(console.error);
+    main().catch(error => {
+        console.error(error);
+        process.exitCode = 1;
+    });
 }
