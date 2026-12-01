@@ -36,6 +36,7 @@
         "test": "vitest run --coverage --config ../vitest.config.mjs",
         "test:types": "vitest run --config ./vitest.typecheck.config.mjs",
         "bench": "node tests/benchmark.mjs -n 50 -f ./results.csv",
+        "bench-self": "node tests/benchmark.mjs --self -n 50 -f ./results-self.csv",
         "bench:mitata": "node tests/benchmark-mitata.mjs",
         "build-compress": "BUILD_COMPRESS=true rollup -c && dts-buddy -m @slimlib/store:./src/index.ts",
         "prepack": "pkgprn-internal --remove-sourcemaps --strip-comments --flatten=dist,types",

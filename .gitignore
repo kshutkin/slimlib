@@ -107,8 +107,10 @@ dist
 .tern-port
 
 .github/agents
-# bench-browser scratch dir
+# Benchmark outputs
 .bench-browser/
+/jsx/results-browser-self.csv
+/store/results-self.csv
 # bundle-size scratch dir
 .bundle-size/
 # vitest attachments and screenshot snapshots

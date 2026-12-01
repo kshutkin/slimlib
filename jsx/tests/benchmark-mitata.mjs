@@ -16,7 +16,7 @@
  *   2. update-1000          — pre-render 1000 items, then patch every text node
  *   3. custom-element-mount — define a small custom element once, mount 100 of it
  *
- * Run with: pnpm bench:browser
+ * Run with: npm run bench or npm run bench-self
  */
 
 const { bench, group, run, summary } = await import('mitata');
@@ -37,20 +37,20 @@ async function safeImport(name, loader) {
     }
 }
 
-const uhtml = await safeImport('uhtml', () => import('uhtml'));
-const lighter = await safeImport('lighterhtml', () => import('lighterhtml'));
-const nano = await safeImport('nano-jsx', () => import('nano-jsx'));
-const mastro = await safeImport('@mastrojs/reactive', () => import('@mastrojs/reactive'));
-const lit = await safeImport('lit-html', () => import('lit-html'));
-const voby = await safeImport('voby', () => import('voby'));
-const vanMod = await safeImport('vanjs-core', () => import('vanjs-core'));
-const solidWeb = await safeImport('solid-js/web', () => import('solid-js/web'));
-const solidH = await safeImport('solid-js/h', () => import('solid-js/h'));
-const solid = await safeImport('solid-js', () => import('solid-js'));
-const preact = await safeImport('preact', () => import('preact'));
-const mithril = await safeImport('mithril', () => import('mithril'));
-const snabbdom = await safeImport('snabbdom', () => import('snabbdom'));
-const litRepeat = await safeImport('lit-html/directives/repeat', () => import('lit-html/directives/repeat.js'));
+const uhtml = BENCH_SELF_ONLY ? null : await safeImport('uhtml', () => import('uhtml'));
+const lighter = BENCH_SELF_ONLY ? null : await safeImport('lighterhtml', () => import('lighterhtml'));
+const nano = BENCH_SELF_ONLY ? null : await safeImport('nano-jsx', () => import('nano-jsx'));
+const mastro = BENCH_SELF_ONLY ? null : await safeImport('@mastrojs/reactive', () => import('@mastrojs/reactive'));
+const lit = BENCH_SELF_ONLY ? null : await safeImport('lit-html', () => import('lit-html'));
+const voby = BENCH_SELF_ONLY ? null : await safeImport('voby', () => import('voby'));
+const vanMod = BENCH_SELF_ONLY ? null : await safeImport('vanjs-core', () => import('vanjs-core'));
+const solidWeb = BENCH_SELF_ONLY ? null : await safeImport('solid-js/web', () => import('solid-js/web'));
+const solidH = BENCH_SELF_ONLY ? null : await safeImport('solid-js/h', () => import('solid-js/h'));
+const solid = BENCH_SELF_ONLY ? null : await safeImport('solid-js', () => import('solid-js'));
+const preact = BENCH_SELF_ONLY ? null : await safeImport('preact', () => import('preact'));
+const mithril = BENCH_SELF_ONLY ? null : await safeImport('mithril', () => import('mithril'));
+const snabbdom = BENCH_SELF_ONLY ? null : await safeImport('snabbdom', () => import('snabbdom'));
+const litRepeat = BENCH_SELF_ONLY ? null : await safeImport('lit-html/directives/repeat', () => import('lit-html/directives/repeat.js'));
 const slimlibJsx = await safeImport('@slimlib/jsx', () => import('../src/index.ts'));
 const slimlibForEach = await safeImport('@slimlib/jsx/for-each', () => import('../src/for-each.ts'));
 const slimlibStore = await safeImport('@slimlib/store', () => import('@slimlib/store'));
@@ -60,14 +60,14 @@ const slimlibStore = await safeImport('@slimlib/store', () => import('@slimlib/s
 const scheduleSlimlibMicrotask = callback => queueMicrotask(callback);
 slimlibStore?.setScheduler(scheduleSlimlibMicrotask);
 
-const reactMod = await safeImport('react', () => import('react'));
-const reactDomClient = await safeImport('react-dom/client', () => import('react-dom/client'));
-const reactDom = await safeImport('react-dom', () => import('react-dom'));
-const vueMod = await safeImport('vue', () => import('vue'));
-const svelteMod = await safeImport('svelte', () => import('svelte'));
-const svelteListMod = await safeImport('svelte:List', () => import('./svelte-adapter/List.svelte'));
-const svelteKeyedMod = await safeImport('svelte:KeyedList', () => import('./svelte-adapter/KeyedList.svelte'));
-const svelteDeepTreeMod = await safeImport('svelte:DeepTreeApp', () => import('./svelte-adapter/DeepTreeApp.svelte'));
+const reactMod = BENCH_SELF_ONLY ? null : await safeImport('react', () => import('react'));
+const reactDomClient = BENCH_SELF_ONLY ? null : await safeImport('react-dom/client', () => import('react-dom/client'));
+const reactDom = BENCH_SELF_ONLY ? null : await safeImport('react-dom', () => import('react-dom'));
+const vueMod = BENCH_SELF_ONLY ? null : await safeImport('vue', () => import('vue'));
+const svelteMod = BENCH_SELF_ONLY ? null : await safeImport('svelte', () => import('svelte'));
+const svelteListMod = BENCH_SELF_ONLY ? null : await safeImport('svelte:List', () => import('./svelte-adapter/List.svelte'));
+const svelteKeyedMod = BENCH_SELF_ONLY ? null : await safeImport('svelte:KeyedList', () => import('./svelte-adapter/KeyedList.svelte'));
+const svelteDeepTreeMod = BENCH_SELF_ONLY ? null : await safeImport('svelte:DeepTreeApp', () => import('./svelte-adapter/DeepTreeApp.svelte'));
 
 // ----- adapters -------------------------------------------------------------
 
@@ -2577,7 +2577,7 @@ const keyedAdapters = [
 
 // ----- scenario registration ---------------------------------------------
 
-const keyedSkips = [
+const keyedSkips = BENCH_SELF_ONLY ? [] : [
     ['vanjs-core', 'no keyed reconciliation primitive'],
     ['@mastrojs/reactive', 'HTML+signal model, no list reconciliation'],
 ];
@@ -2679,7 +2679,7 @@ for (const adapter of allAdapters) {
 // cycle 5. If cycle 5 is more than 2× slower than cycle 1 the per-setup
 // signal isolation is broken — most likely a subscriber leak — and the
 // numbers for that lib×scenario are flagged.
-const fairnessTargets = [
+const fairnessTargets = BENCH_SELF_ONLY ? [] : [
     ['voby', 'update-1000', vobyAdapter?.update1000],
     ['voby', 'deep-tree-update', vobyAdapter?.deepTreeUpdate],
     ['solid-js', 'deep-tree-update', solidAdapter?.deepTreeUpdate],

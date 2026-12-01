@@ -7,6 +7,7 @@
  * Chromium via playwright, forwards page console output to stdout, and
  * waits for the "[bench-done]" sentinel before shutting everything down.
  *
+ * Pass --self to run only Slimlib JSX with microtask and sync scheduling.
  * If the chromium binary is missing, run:  npx playwright install chromium
  */
 
@@ -15,6 +16,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 // Parse CSV into Map<test, Map<lib, {mean, variance, n}>>
 function parseCSV(content) {
@@ -57,9 +59,11 @@ function isSignificant(m1, v1, n1, m2, v2, n2) {
 }
 
 import { build } from 'esbuild';
-import sveltePlugin from 'esbuild-svelte';
 
-const outDir = new URL('../.bench-browser/', import.meta.url);
+const { values: args } = parseArgs({ options: { self: { type: 'boolean' } } });
+const selfOnly = args.self === true;
+const outDir = new URL(selfOnly ? '../.bench-browser/self/' : '../.bench-browser/', import.meta.url);
+const csvName = selfOnly ? 'results-browser-self.csv' : 'results-browser.csv';
 await mkdir(outDir, { recursive: true });
 
 const entryPath = fileURLToPath(new URL('./benchmark-mitata.mjs', import.meta.url));
@@ -74,12 +78,13 @@ await build({
     format: 'esm',
     platform: 'browser',
     target: 'es2022',
+    define: { BENCH_SELF_ONLY: JSON.stringify(selfOnly) },
     sourcemap: 'inline',
     logLevel: 'warning',
     // mitata reaches for these runtime-detection modules transitively; stub
     // them out so the browser bundle never faults on a node/bun-only dep.
     external: ['bun:jsc', 'node:os', 'node:v8', 'node:process'],
-    plugins: [sveltePlugin({ compilerOptions: { runes: true } })],
+    plugins: selfOnly ? [] : [(await import('esbuild-svelte')).default({ compilerOptions: { runes: true } })],
 });
 
 await writeFile(
@@ -183,7 +188,7 @@ if (!done) {
 }
 
 if (benchResultsPayload?.csv) {
-    const csvPath = fileURLToPath(new URL('../results-browser.csv', import.meta.url));
+    const csvPath = fileURLToPath(new URL(`../${csvName}`, import.meta.url));
     const sc = benchResultsPayload.scenarioCount ?? '?';
     const lc = benchResultsPayload.libOrder?.length ?? '?';
     const fileExists = existsSync(csvPath);
@@ -227,12 +232,12 @@ if (benchResultsPayload?.csv) {
             console.log('  No statistically significant changes detected.');
         }
         console.log('');
-        console.log(`[bench] results-browser.csv exists; not overwriting (${sc} scenarios x ${lc} libs in this run)`);
+        console.log(`[bench] ${csvName} exists; not overwriting (${sc} scenarios x ${lc} libs in this run)`);
     } else {
         await writeFile(csvPath, benchResultsPayload.csv);
-        console.log(`[bench] wrote results-browser.csv (${sc} scenarios x ${lc} libs)`);
+        console.log(`[bench] wrote ${csvName} (${sc} scenarios x ${lc} libs)`);
     }
 } else {
-    console.error('[bench-browser] no [bench-results] payload received; results-browser.csv NOT written');
+    console.error(`[bench-browser] no [bench-results] payload received; ${csvName} NOT written`);
     process.exit(1);
 }

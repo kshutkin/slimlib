@@ -8,11 +8,16 @@
  * reports comparing frameworks.
  *
  * Run with: node tests/benchmark-mitata.mjs
+ * Pass --self to run only Slimlib Store.
  */
 
+import { parseArgs } from 'node:util';
 import { bench, group, run, summary } from 'mitata';
 
-import { benchmarks, dynamicGraph, dynamicGraphConfigs, frameworks, setRunImpl } from './benchmark.mjs';
+import { benchmarks, dynamicGraph, dynamicGraphConfigs, getFrameworks, setRunImpl } from './benchmark.mjs';
+
+const { values: args } = parseArgs({ options: { self: { type: 'boolean' } } });
+const frameworks = await getFrameworks(args.self);
 
 // Registry populated by driving every benchmark function once per framework
 // with a "collecting" runImpl. Each entry captures the closures needed to
@@ -57,6 +62,7 @@ for (const [name, entries] of registry) {
             for (const entry of entries) {
                 const { framework, setup, run: runFn, iterations } = entry;
                 bench(framework.name, function* () {
+                    framework.configureScheduler?.();
                     let cleanup = setup && framework.withBuild(() => setup(framework));
                     // Warmup a few iterations to mirror original benchmark behavior.
                     for (let i = 0; i < 3; i++) runFn();
