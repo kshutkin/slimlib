@@ -255,15 +255,13 @@ export const flushEffects = (): void => {
     do {
         const batchFlags = flushFlags;
         const len = batched.length;
-        flushFlags = FlushFlag.Flushing;
-        if (len === 0) break;
-
-        // Separate the current batch from any work its effects queue.
         const nodes = batched.slice();
+
+        flushFlags = FlushFlag.Flushing;
         batched.length = 0;
         lastAddedId = 0;
 
-        if (flushIterations >= maxFlushIterations) {
+        if (flushIterations >= maxFlushIterations && len !== 0) {
             for (let i = 0; i < len; ++i) {
                 // Dropped effects must be able to queue again on a later write.
                 (nodes[i] as ReactiveNode).$_flags &= ~(Flag.DIRTY | Flag.CHECK);
