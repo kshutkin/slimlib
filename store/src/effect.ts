@@ -146,15 +146,17 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
 
     // Create effect node as a plain object with IDENTICAL initial field types
     // as computed nodes to ensure V8 hidden class monomorphism (Fix #2):
-    //   $_deps:   shared empty DepsSet (never used for effects)
+    //   $_deps:   shared empty SourceDeps (never used for effects)
     //   $_fn:     runner (function, same as computed's getter)
     //   $_equals: Object.is (function, same as computed's equality comparator)
     //
     // $_value: stores cleanup function returned by the effect callback
     // $_stamp: creation order counter for effect scheduling
     node = {
-        $_sources: [],
+        $_sources: undefined,
+        $_sourceCursor: undefined,
         $_deps: EMPTY_DEPS,
+        $_subscriptions: undefined,
         $_flags: Flag.DIRTY | Flag.EFFECT,
         $_skipped: 0,
         $_version: 0,

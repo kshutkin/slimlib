@@ -16,66 +16,68 @@ import { computedRead } from './computed';
 import { Flag } from './flags';
 import { maxFlushIterations, scheduler } from './globals';
 import { unwrap } from './symbols';
-import type { ReactiveNode, SourceEntry } from './internal-types';
+import type { ReactiveNode, SourceLink } from './internal-types';
 
 /**
- * No-op getter used as default for DepsSet.$_getter to ensure all DepsSet
+ * No-op getter used as default for SourceDeps.$_getter to ensure all SourceDeps
  * instances have the same field representation (function, never undefined).
- * This avoids V8 field representation deopts when some DepsSets have a getter
+ * This avoids V8 field representation deopts when some sources have a getter
  * and others don't.
  */
 /* v8 ignore next -- @preserve */
 export const noopGetter = (): unknown => undefined;
 
-/**
- * DepsSet extends Set with $_version and $_getter properties for dependency
- * tracking. Using a class ensures all instances share the same V8 hidden class,
- * avoiding hidden class transitions and field constness changes.
- *
- * IMPORTANT: $_getter always defaults to a no-op function (never undefined)
- * so that all DepsSet instances share the same V8 field representation.
- * This prevents "dependent field representation changed" deopts.
- */
-export class DepsSet<T> extends Set<T> {
+/** Stable source metadata and an insertion-ordered list of live subscribers. */
+export class SourceDeps {
+    $_first: SourceLink | undefined;
+    $_last: SourceLink | undefined;
     $_version = 0;
     $_getter: () => unknown;
+
     constructor(getter: () => unknown) {
-        super();
         this.$_getter = getter;
     }
 }
 
-// A computed gets its own set on its first live subscription. Effects keep this shared empty set.
-export const EMPTY_DEPS = new DepsSet<ReactiveNode>(noopGetter);
+// A computed gets its own list on its first live subscription. Effects share this empty list.
+export const EMPTY_DEPS = new SourceDeps(noopGetter);
 
-/**
- * Factory for creating source entries (unified allocation site).
- *
- * Both state and computed source entries MUST be created through this single
- * factory to ensure they share the same V8 hidden class. Using separate
- * object literals in different functions creates different allocation sites,
- * causing V8 to assign different hidden classes and making all property
- * accesses on source entries polymorphic.
- *
- * @param source - Stable identity of this source: the DepsSet or the computed node
- * @param node - The source ReactiveNode (undefined for state/signal sources)
- * @param version - Initial version number
- * @param getter - Value getter (undefined for computed sources)
- * @param storedValue - Observed direct-source value (undefined for computed sources)
- */
-export const createSourceEntry = (
-    source: DepsSet<ReactiveNode> | ReactiveNode,
+// Short source lists can find repeat observations without an index.
+const subscriptionIndexThreshold = 8;
+
+/** Append a new observation after the retained prefix. */
+export const appendSource = (
+    consumer: ReactiveNode,
+    source: SourceDeps | ReactiveNode,
     node: ReactiveNode | undefined,
     version: number,
-    getter: undefined | (() => unknown),
     storedValue: unknown
-): SourceEntry => ({
-    $_source: source,
-    $_node: node,
-    $_version: version,
-    $_getter: getter,
-    $_storedValue: storedValue,
-});
+): void => {
+    const previous = consumer.$_sourceCursor;
+    const link: SourceLink = {
+        $_source: source,
+        $_node: node,
+        $_consumer: consumer,
+        $_version: version,
+        $_storedValue: storedValue,
+        $_prevDep: previous,
+        $_nextDep: undefined,
+        $_prevSub: undefined,
+        $_nextSub: undefined,
+        $_subscription: undefined,
+        $_observations: 0,
+    };
+    if (previous === undefined) {
+        consumer.$_sources = link;
+    } else {
+        previous.$_nextDep = link;
+    }
+    consumer.$_sourceCursor = link;
+    const index = consumer.$_skipped++;
+    if ((consumer.$_flags & (Flag.EFFECT | Flag.LIVE)) !== 0) {
+        attachSource(consumer, link, index);
+    }
+};
 
 // biome-ignore lint/suspicious/noConstEnum: optimization
 const enum FlushFlag {
@@ -165,79 +167,134 @@ export const makeLive = (node: ReactiveNode): void => {
             tracked = prevTracked;
         }
     }
+    // Validation can invoke a getter that drops the last subscriber.
+    if (node.$_deps.$_first === undefined) return;
     node.$_flags |= Flag.LIVE;
-    const nodeSources = node.$_sources;
-    for (let i = 0, len = nodeSources.length; i < len; ++i) {
-        const { $_source, $_node: sourceNode } = nodeSources[i] as SourceEntry;
-        if (sourceNode === undefined) {
-            ($_source as Set<ReactiveNode>).add(node);
-        } else {
-            addComputedDependent(sourceNode, node);
+    let index = 0;
+    for (let link = node.$_sources; link !== undefined; link = link.$_nextDep) {
+        if (link.$_subscription === undefined && !attachSource(node, link, index)) break;
+        ++index;
+    }
+};
+
+/** Returns whether the observation is still subscribed after promoting its source. */
+const attachSource = (consumer: ReactiveNode, entry: SourceLink, index: number): boolean => {
+    const source = entry.$_source;
+    let subscriptions = consumer.$_subscriptions;
+    if (subscriptions === undefined && index >= subscriptionIndexThreshold) {
+        subscriptions = consumer.$_subscriptions = new Map();
+        for (let previous = consumer.$_sources; previous !== entry && previous !== undefined; previous = previous.$_nextDep) {
+            if (previous.$_subscription !== undefined) {
+                subscriptions.set(previous.$_source, previous.$_subscription);
+            }
         }
     }
+
+    let link: SourceLink | undefined;
+    if (subscriptions !== undefined) {
+        link = subscriptions.get(source);
+    } else {
+        for (let previous = entry.$_prevDep; previous !== undefined; previous = previous.$_prevDep) {
+            if (previous.$_source === source && previous.$_subscription !== undefined) {
+                link = previous.$_subscription;
+                break;
+            }
+        }
+    }
+
+    if (link !== undefined) {
+        ++link.$_observations;
+        entry.$_subscription = link;
+        return true;
+    }
+
+    const sourceNode = entry.$_node;
+    let deps: SourceDeps;
+    if (sourceNode === undefined) {
+        deps = source as SourceDeps;
+    } else {
+        deps = sourceNode.$_deps;
+        if (deps === EMPTY_DEPS) {
+            deps = sourceNode.$_deps = new SourceDeps(noopGetter);
+        }
+    }
+
+    const previous = deps.$_last;
+    entry.$_subscription = entry;
+    entry.$_observations = 1;
+    entry.$_prevSub = previous;
+    subscriptions?.set(source, entry);
+    if (previous === undefined) {
+        deps.$_first = entry;
+    } else {
+        previous.$_nextSub = entry;
+    }
+    deps.$_last = entry;
+
+    if (sourceNode !== undefined && (sourceNode.$_flags & Flag.LIVE) === 0) {
+        makeLive(sourceNode);
+        // A reentrant getter can discard this entry and the rest of the old list.
+        return entry.$_subscription !== undefined;
+    }
+    return true;
 };
 
-export const addComputedDependent = (source: ReactiveNode, consumer: ReactiveNode): void => {
-    let deps = source.$_deps;
-    if (deps === EMPTY_DEPS) {
-        deps = source.$_deps = new DepsSet<ReactiveNode>(noopGetter);
+const detachSource = (consumer: ReactiveNode, entry: SourceLink): void => {
+    const link = entry.$_subscription;
+    if (link === undefined) return;
+    entry.$_subscription = undefined;
+    if (--link.$_observations !== 0) return;
+
+    const source = entry.$_source;
+    consumer.$_subscriptions?.delete(source);
+    const sourceNode = entry.$_node;
+    const deps = sourceNode === undefined ? (source as SourceDeps) : sourceNode.$_deps;
+    const { $_prevSub: previous, $_nextSub: next } = link;
+    if (previous === undefined) {
+        deps.$_first = next;
+    } else {
+        previous.$_nextSub = next;
     }
-    deps.add(consumer);
-    if ((source.$_flags & Flag.LIVE) === 0) {
-        makeLive(source);
+    if (next === undefined) {
+        deps.$_last = previous;
+    } else {
+        next.$_prevSub = previous;
+    }
+    link.$_prevSub = link.$_nextSub = undefined;
+
+    if (sourceNode !== undefined && (sourceNode.$_flags & (Flag.EFFECT | Flag.LIVE)) === Flag.LIVE && deps.$_first === undefined) {
+        makeNonLive(sourceNode);
     }
 };
 
-const removeDependent = (source: SourceEntry, consumer: ReactiveNode): void => {
-    const node = source.$_node;
-    const deps = node === undefined ? (source.$_source as Set<ReactiveNode>) : node.$_deps;
-    deps.delete(consumer);
-    if (node !== undefined && (node.$_flags & (Flag.EFFECT | Flag.LIVE)) === Flag.LIVE && deps.size === 0) {
-        makeNonLive(node);
-    }
-};
-
-/**
- * Make a computed non-live - unregister it from all its sources
- * Called when all live consumers stop depending on this computed
- * PUSH PHASE: Disables push notifications through this node
- */
+/** Detach push subscriptions while retaining observations for polling. */
 export const makeNonLive = (node: ReactiveNode): void => {
     node.$_flags &= ~Flag.LIVE;
-    const nodeSources = node.$_sources;
-    for (let i = 0, len = nodeSources.length; i < len; ++i) {
-        removeDependent(nodeSources[i] as SourceEntry, node);
+    for (let link = node.$_sources; link !== undefined; link = link.$_nextDep) {
+        detachSource(node, link);
     }
+    node.$_subscriptions = undefined;
 };
 
-/**
- * Clear sources for a node starting from a specific index
- * PULL PHASE: Cleanup during dependency tracking when sources change
- */
-export const clearSources = (node: ReactiveNode, fromIndex = 0): void => {
-    const nodeSources = node.$_sources;
-
-    // Non-live computeds have no source registrations to remove.
-    if ((node.$_flags & (Flag.EFFECT | Flag.LIVE)) === 0) {
-        nodeSources.length = fromIndex;
-        return;
+/** Discard observations after the retained prefix, or all observations if omitted. */
+export const clearSources = (node: ReactiveNode, retained?: SourceLink): void => {
+    const first = retained === undefined ? node.$_sources : retained.$_nextDep;
+    if (retained === undefined) {
+        node.$_sources = undefined;
+        node.$_sourceCursor = undefined;
+        node.$_skipped = 0;
+    } else {
+        retained.$_nextDep = undefined;
     }
+    if (first === undefined) return;
 
-    for (let i = fromIndex, len = nodeSources.length; i < len; ++i) {
-        const source = nodeSources[i] as SourceEntry;
-        const identity = source.$_source;
-
-        // A source can appear more than once in the retained part of the array.
-        let retained = false;
-        for (let j = 0; j < fromIndex && !retained; ++j) {
-            retained = (nodeSources[j] as SourceEntry).$_source === identity;
+    first.$_prevDep = undefined;
+    if ((node.$_flags & (Flag.EFFECT | Flag.LIVE)) !== 0) {
+        for (let link: SourceLink | undefined = first; link !== undefined; link = link.$_nextDep) {
+            detachSource(node, link);
         }
-
-        if (!retained) {
-            removeDependent(source, node);
-        }
+        if (retained === undefined) node.$_subscriptions = undefined;
     }
-    nodeSources.length = fromIndex;
 };
 
 const compareEffectOrder = (a: ReactiveNode, b: ReactiveNode): number => a.$_stamp - b.$_stamp;
@@ -303,25 +360,19 @@ export const scheduleFlush = (): void => {
 };
 
 /**
- * Track a state/signal dependency between currentComputing and a deps Set
+ * Track a direct source observation for the current computation
  * Uses liveness tracking - only live consumers register with sources
  * PULL PHASE: Records dependencies during computation for future invalidation
  */
-export const trackStateDependency = <T>(deps: DepsSet<ReactiveNode>, cachedValue: T): void => {
-    // Callers guarantee tracked && currentComputing are true
+export const trackStateDependency = <T>(deps: SourceDeps, cachedValue: T): void => {
+    // Callers guarantee tracked && currentComputing are true.
+    const consumer = currentComputing as ReactiveNode;
+    const previous = consumer.$_sourceCursor;
+    const existing = previous === undefined ? consumer.$_sources : previous.$_nextDep;
 
-    const sourcesArray = (currentComputing as ReactiveNode).$_sources;
-    const skipIndex = (currentComputing as ReactiveNode).$_skipped;
-    const existing = sourcesArray[skipIndex];
-    const noSource = existing === undefined;
-
-    if (noSource || existing.$_source !== deps) {
-        const previous = skipIndex === 0 ? undefined : sourcesArray[skipIndex - 1];
+    if (existing === undefined || existing.$_source !== deps) {
         // Detach the old suffix before a repeated read returns to user code.
-        if (!noSource) {
-            clearSources(currentComputing as ReactiveNode, skipIndex);
-        }
-        // Only coalesce identical observations; writes between reads must remain visible.
+        if (existing !== undefined) clearSources(consumer, previous);
         if (
             previous !== undefined &&
             previous.$_source === deps &&
@@ -330,23 +381,13 @@ export const trackStateDependency = <T>(deps: DepsSet<ReactiveNode>, cachedValue
         ) {
             return;
         }
-        // Track deps version, value getter, and last seen value for polling.
-        // The getter is stable for the lifetime of the DepsSet, so source
-        // entries can reuse it directly instead of receiving it per read.
-        // Uses shared createSourceEntry factory for V8 hidden class monomorphism
-        sourcesArray.push(createSourceEntry(deps, undefined, deps.$_version, deps.$_getter, cachedValue));
-
-        // Only register with source if we're live
-        if (((currentComputing as ReactiveNode).$_flags & (Flag.EFFECT | Flag.LIVE)) !== 0) {
-            deps.add(currentComputing as ReactiveNode);
-        }
+        appendSource(consumer, deps, undefined, deps.$_version, cachedValue);
     } else {
-        // Same state source - update depsVersion and storedValue for accurate polling
-        const entry = sourcesArray[skipIndex] as SourceEntry;
-        entry.$_version = deps.$_version;
-        entry.$_storedValue = cachedValue;
+        existing.$_version = deps.$_version;
+        existing.$_storedValue = cachedValue;
+        consumer.$_sourceCursor = existing;
+        ++consumer.$_skipped;
     }
-    ++(currentComputing as ReactiveNode).$_skipped;
 };
 
 /**
@@ -371,22 +412,22 @@ export const markNeedsCheck = (node: ReactiveNode): void => {
     if ((flags & Flag.EFFECT) !== 0) {
         batchedAdd(node);
     } else {
-        for (const dep of node.$_deps) {
-            markNeedsCheck(dep);
+        for (let link = node.$_deps.$_first; link !== undefined; link = link.$_nextSub) {
+            markNeedsCheck(link.$_consumer);
         }
     }
 };
 
 /**
- * Mark all dependents in a Set as needing check
+ * Mark all live subscribers as needing check
  * PUSH PHASE: Entry point for push propagation when a source value changes
  */
-export const markDependents = (deps: DepsSet<ReactiveNode>, schedule = true): void => {
+export const markDependents = (deps: SourceDeps, schedule = true): void => {
     ++globalVersion;
     // Increment deps version for non-live computed polling
     ++deps.$_version;
-    for (const dep of deps) {
-        markNeedsCheck(dep);
+    for (let link = deps.$_first; link !== undefined; link = link.$_nextSub) {
+        markNeedsCheck(link.$_consumer);
     }
     // A synchronous scheduler must not run effects halfway through propagation.
     if (schedule) scheduleFlush();
@@ -399,6 +440,7 @@ export const markDependents = (deps: DepsSet<ReactiveNode>, schedule = true): vo
 export const startTracking = (node: ReactiveNode): ReactiveNode | undefined => {
     // Clear the work flags and recalculate the computed-source flag during this run.
     node.$_flags = (node.$_flags & ~(Flag.DIRTY | Flag.CHECK | Flag.HAS_COMPUTED_SOURCE)) | Flag.COMPUTING;
+    node.$_sourceCursor = undefined;
     node.$_skipped = 0;
 
     const prev = currentComputing;
@@ -413,24 +455,15 @@ export const endTracking = (node: ReactiveNode, prev: ReactiveNode | undefined, 
     tracked = prevTracked;
     // biome-ignore lint/suspicious/noAssignInExpressions: optimization
     const flags = (node.$_flags &= ~Flag.COMPUTING);
-    const nodeSources = node.$_sources;
-    const skipped = node.$_skipped;
-    const nodeSourcesLength = nodeSources.length;
-    // Only update versions if there are computed sources (state sources update inline)
+    const retained = node.$_sourceCursor;
+    const stale = retained === undefined ? node.$_sources : retained.$_nextDep;
     if ((flags & Flag.HAS_COMPUTED_SOURCE) !== 0) {
-        const updateLen = Math.min(skipped, nodeSourcesLength);
-        for (let i = 0; i < updateLen; ++i) {
-            const entry = nodeSources[i] as SourceEntry;
-            const entryNode = entry.$_node;
-            if (entryNode !== undefined) {
-                entry.$_version = entryNode.$_version;
-            }
+        for (let link = node.$_sources; link !== stale && link !== undefined; link = link.$_nextDep) {
+            const sourceNode = link.$_node;
+            if (sourceNode !== undefined) link.$_version = sourceNode.$_version;
         }
     }
-    // Clean up any excess sources that weren't reused
-    if (nodeSourcesLength > skipped) {
-        clearSources(node, skipped);
-    }
+    if (stale !== undefined) clearSources(node, retained);
 };
 
 /**
@@ -456,19 +489,17 @@ export const untracked = <T>(callback: () => T): T => {
  * State/signal sources use notification versions, preserving explicit invalidation
  * even when the current value equals the previously observed value.
  *
- * @param sourcesArray - The sources to check
+ * @param sources - First source observation
  * @returns true if sources changed, false if unchanged
  */
-export const checkSources = (sourcesArray: SourceEntry[]): boolean => {
+export const checkSources = (sources: SourceLink | undefined): boolean => {
     const startVersion = globalVersion;
     const prevTracked = tracked;
     tracked = false;
-    const len = sourcesArray.length;
-    for (let i = 0; i < len; ++i) {
-        const sourceEntry = sourcesArray[i] as SourceEntry;
+    for (let sourceEntry = sources; sourceEntry !== undefined; sourceEntry = sourceEntry.$_nextDep) {
         const sourceNode = sourceEntry.$_node;
         if (sourceNode === undefined) {
-            if (sourceEntry.$_version !== (sourceEntry.$_source as DepsSet<ReactiveNode>).$_version) {
+            if (sourceEntry.$_version !== (sourceEntry.$_source as SourceDeps).$_version) {
                 tracked = prevTracked;
                 return true;
             }

@@ -1,18 +1,17 @@
-import { currentComputing, DepsSet, markDependents, scheduleFlush, tracked, trackStateDependency, unwrapValue } from './core';
+import { currentComputing, markDependents, SourceDeps, scheduleFlush, tracked, trackStateDependency, unwrapValue } from './core';
 import { warnIfWriteInComputed } from './debug';
 import { propertyDepsSymbol, unwrap } from './symbols';
-import type { ReactiveNode } from './internal-types';
 
 /**
  * PUSH PHASE: Notify all dependents that a property changed
  * This propagates dirty/check flags to all live consumers
  */
 const notifyPropertyDependents = (target: object, property: string | symbol): void => {
-    const propsMap = (target as Record<symbol, unknown>)[propertyDepsSymbol] as Map<string | symbol, DepsSet<ReactiveNode>> | undefined;
+    const propsMap = (target as Record<symbol, unknown>)[propertyDepsSymbol] as Map<string | symbol, SourceDeps> | undefined;
     if (!propsMap) return;
     const deps = propsMap.get(property);
     if (deps !== undefined) {
-        markDependents(deps as DepsSet<ReactiveNode>);
+        markDependents(deps as SourceDeps);
     }
 };
 
@@ -48,26 +47,24 @@ class StateHandler implements ProxyHandler<object> {
         // PULL: Track dependency if we're inside an effect/computed
         if (tracked && currentComputing !== undefined) {
             // Get or create the Map for this target (stored as non-enumerable property)
-            let propsMap = (target as Record<symbol, unknown>)[propertyDepsSymbol] as
-                | Map<string | symbol, DepsSet<ReactiveNode>>
-                | undefined;
+            let propsMap = (target as Record<symbol, unknown>)[propertyDepsSymbol] as Map<string | symbol, SourceDeps> | undefined;
             if (propsMap === undefined) {
                 propsMap = new Map();
                 Object.defineProperty(target, propertyDepsSymbol, { value: propsMap });
             }
 
-            // Get or create the Set for this property
+            // Get or create the metadata for this property
             let deps = propsMap.get(p);
 
             if (deps === undefined) {
-                // Create DepsSet with getter eagerly to avoid V8 field constness deopts
+                // Create SourceDeps with getter eagerly to avoid V8 field constness deopts
                 const propertyGetter = () => (target as Record<string | symbol, unknown>)[p];
                 // biome-ignore lint/suspicious/noAssignInExpressions: optimization
-                propsMap.set(p, (deps = new DepsSet<ReactiveNode>(propertyGetter)));
+                propsMap.set(p, (deps = new SourceDeps(propertyGetter)));
             }
 
             // PULL: Bidirectional linking with optimization
-            trackStateDependency(deps as DepsSet<ReactiveNode>, propValue);
+            trackStateDependency(deps as SourceDeps, propValue);
         }
 
         // Fast path for primitives (most common case)
@@ -98,7 +95,7 @@ class StateHandler implements ProxyHandler<object> {
                     // to avoid infinite loops when reading during effect
                     if (currentComputing === undefined) {
                         const propsMap = (target as Record<symbol, unknown>)[propertyDepsSymbol] as
-                            | Map<string | symbol, DepsSet<ReactiveNode>>
+                            | Map<string | symbol, SourceDeps>
                             | undefined;
                         if (propsMap === undefined) return result;
                         for (const deps of propsMap.values()) {

@@ -1,20 +1,19 @@
 import {
-    addComputedDependent,
+    appendSource,
     checkSources,
     clearSources,
-    createSourceEntry,
     currentComputing,
-    type DepsSet,
     EMPTY_DEPS,
     endTracking,
     globalVersion,
+    type SourceDeps,
     setTracked,
     startTracking,
     tracked,
 } from './core';
 import { cycleMessage } from './debug';
 import { Flag } from './flags';
-import type { ReactiveNode, SourceEntry } from './internal-types';
+import type { ReactiveNode } from './internal-types';
 import type { Computed } from './types';
 
 /**
@@ -23,32 +22,24 @@ import type { Computed } from './types';
 export function computedRead<T>(self: ReactiveNode): T {
     // ===== PULL PHASE: Register this computed as a dependency of the current consumer =====
     // Track if someone is reading us
-    if (tracked && currentComputing !== undefined) {
-        // Inline tracking for computed dependencies
-        const consumerSources = currentComputing.$_sources;
-        const skipIndex = currentComputing.$_skipped;
-        const existing = consumerSources[skipIndex];
-        const noSource = existing === undefined;
+    const consumer = currentComputing;
+    if (tracked && consumer !== undefined) {
+        const previous = consumer.$_sourceCursor;
+        const existing = previous === undefined ? consumer.$_sources : previous.$_nextDep;
 
-        if (noSource || existing.$_source !== self) {
-            if (!noSource) {
-                clearSources(currentComputing, skipIndex);
-            }
-            // A computed source is identified by its node. Its dependents set may be allocated later.
-            consumerSources.push(createSourceEntry(self, self, 0, undefined, undefined));
-
-            // Only register with source if we're live
-            if ((currentComputing.$_flags & (Flag.EFFECT | Flag.LIVE)) !== 0) {
-                addComputedDependent(self, currentComputing);
-            }
+        if (existing === undefined || existing.$_source !== self) {
+            if (existing !== undefined) clearSources(consumer, previous);
+            // The computed node's identity stays stable before it gains a subscriber list.
+            appendSource(consumer, self, self, 0, undefined);
+        } else {
+            consumer.$_sourceCursor = existing;
+            ++consumer.$_skipped;
         }
-        // Mark that this node has computed sources (for version update loop optimization)
-        currentComputing.$_flags |= Flag.HAS_COMPUTED_SOURCE;
-        currentComputing.$_skipped = skipIndex + 1;
+        consumer.$_flags |= Flag.HAS_COMPUTED_SOURCE;
     }
 
     let flags = self.$_flags;
-    const sourcesArray = self.$_sources;
+    const sources = self.$_sources;
 
     // Cycle detection: if this computed is already being computed, we have a cycle
     // This matches TC39 Signals proposal behavior: throw an error on cyclic reads
@@ -80,18 +71,18 @@ export function computedRead<T>(self: ReactiveNode): T {
             // TODO: inline after it combined to a single scope?
             setTracked(false);
             try {
-                for (let i = 0, len = sourcesArray.length; i < len; ++i) {
-                    const source = sourcesArray[i] as SourceEntry;
+                for (let source = sources; source !== undefined; source = source.$_nextDep) {
                     const sourceNode = source.$_node; // Extract once at loop start
                     if (sourceNode === undefined) {
                         // State source - check if deps version changed
-                        const currentDepsVersion = (source.$_source as DepsSet<ReactiveNode>).$_version as number;
+                        const deps = source.$_source as SourceDeps;
+                        const currentDepsVersion = deps.$_version;
                         if (source.$_version !== currentDepsVersion) {
                             // Deps version changed, check if actual value reverted (primitives only)
                             const storedValue = source.$_storedValue;
                             const storedType = typeof storedValue;
                             if (storedValue === null || (storedType !== 'object' && storedType !== 'function')) {
-                                const currentValue = (source.$_getter as () => unknown)();
+                                const currentValue = deps.$_getter();
                                 if (Object.is(currentValue, storedValue)) {
                                     // Value reverted - update depsVersion and continue checking
                                     source.$_version = currentDepsVersion;
@@ -141,7 +132,7 @@ export function computedRead<T>(self: ReactiveNode): T {
     // Non-live computeds already verified above during polling
     // Note: Check for Flag.HAS_VALUE OR Flag.HAS_ERROR since cached errors should also use this path
     if ((flags & (Flag.DIRTY | Flag.CHECK | Flag.HAS_COMPUTED_SOURCE)) === (Flag.CHECK | Flag.HAS_COMPUTED_SOURCE) && hasCached) {
-        if (checkSources(sourcesArray)) {
+        if (checkSources(sources)) {
             // Sources changed or errored - mark DIRTY and let getter run
             flags = (flags & ~Flag.CHECK) | Flag.DIRTY;
         } else {
@@ -175,7 +166,8 @@ export function computedRead<T>(self: ReactiveNode): T {
                 self.$_flags = (self.$_flags | Flag.HAS_VALUE) & ~Flag.HAS_ERROR;
                 // ===== PUSH PHASE (during pull): Mark CHECK-only dependents as DIRTY =====
                 // When value changes during recomputation, upgrade dependent CHECK flags to DIRTY
-                for (const dep of self.$_deps) {
+                for (let link = self.$_deps.$_first; link !== undefined; link = link.$_nextSub) {
+                    const dep = link.$_consumer;
                     const depFlags = dep.$_flags;
                     if ((depFlags & (Flag.COMPUTING | Flag.DIRTY | Flag.CHECK)) === Flag.CHECK) {
                         dep.$_flags = depFlags | Flag.DIRTY;
@@ -214,8 +206,10 @@ export function computedRead<T>(self: ReactiveNode): T {
  */
 export const computed = <T>(getter: () => T, equals: (a: T, b: T) => boolean = Object.is): Computed<T> => {
     const node = {
-        $_sources: [],
+        $_sources: undefined,
+        $_sourceCursor: undefined,
         $_deps: EMPTY_DEPS,
+        $_subscriptions: undefined,
         $_flags: Flag.DIRTY,
         $_skipped: 0,
         $_version: 0,
