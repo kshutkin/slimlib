@@ -22,7 +22,7 @@ export function computedRead<T>(self: ReactiveNode): T {
         consumer.$_flags |= Flag.HAS_COMPUTED_SOURCE;
     }
 
-    let flags = self.$_flags;
+    const flags = self.$_flags;
 
     // Cycle detection: if this computed is already being computed, we have a cycle
     // This matches TC39 Signals proposal behavior: throw an error on cyclic reads
@@ -47,15 +47,11 @@ export function computedRead<T>(self: ReactiveNode): T {
             if ((self.$_flags & Flag.HAS_ERROR) !== 0) throw self.$_value;
             return self.$_value as T;
         }
-        flags |= Flag.DIRTY;
-        self.$_flags = flags;
+        self.$_flags = flags | Flag.DIRTY;
     } else if ((flags & (Flag.DIRTY | Flag.CHECK | Flag.HAS_COMPUTED_SOURCE)) === (Flag.CHECK | Flag.HAS_COMPUTED_SOURCE) && hasCached) {
         // ===== PULL PHASE: Verify CHECK state for live computeds =====
         // Live computeds receive CHECK via push - verify sources before recomputing
-        if (checkSources(self.$_sources)) {
-            // Sources changed or errored - mark DIRTY and let getter run
-            flags = (flags & ~Flag.CHECK) | Flag.DIRTY;
-        } else {
+        if (!checkSources(self.$_sources)) {
             // Sources unchanged, clear CHECK flag and return cached value
             self.$_flags = flags & ~Flag.CHECK;
             self.$_stamp = globalVersion;
@@ -65,43 +61,40 @@ export function computedRead<T>(self: ReactiveNode): T {
     }
 
     // ===== PULL PHASE: Recompute value by pulling from sources =====
-    // Recompute if dirty or check (sources actually changed)
-    if ((flags & (Flag.DIRTY | Flag.CHECK)) !== 0) {
-        const prevTracked = tracked;
-        const prev = startTracking(self);
-        try {
-            const newValue = (self.$_fn as () => T)();
+    const prevTracked = tracked;
+    const prev = startTracking(self);
+    try {
+        const newValue = (self.$_fn as () => T)();
 
-            // Check if value actually changed (common path: no error recovery)
-            const changed = (flags & Flag.HAS_VALUE) === 0 || !(self.$_equals as (a: T, b: T) => boolean)(self.$_value as T, newValue);
+        // Check if value actually changed (common path: no error recovery)
+        const changed = (flags & Flag.HAS_VALUE) === 0 || !(self.$_equals as (a: T, b: T) => boolean)(self.$_value as T, newValue);
 
-            if (changed) {
-                self.$_value = newValue;
-                // Increment version to indicate value changed (for polling)
-                ++self.$_version;
-                self.$_flags = (self.$_flags | Flag.HAS_VALUE) & ~Flag.HAS_ERROR;
-                // ===== PUSH PHASE (during pull): Mark CHECK-only dependents as DIRTY =====
-                // When value changes during recomputation, upgrade dependent CHECK flags to DIRTY
-                for (let link = self.$_deps.$_first; link !== undefined; link = link.$_nextSub) {
-                    const dep = link.$_consumer;
-                    const depFlags = dep.$_flags;
-                    if ((depFlags & (Flag.COMPUTING | Flag.DIRTY | Flag.CHECK)) === Flag.CHECK) {
-                        dep.$_flags = depFlags | Flag.DIRTY;
-                    }
+        if (changed) {
+            self.$_value = newValue;
+            // Increment version to indicate value changed (for polling)
+            ++self.$_version;
+            self.$_flags = (self.$_flags | Flag.HAS_VALUE) & ~Flag.HAS_ERROR;
+            // ===== PUSH PHASE (during pull): Mark CHECK-only dependents as DIRTY =====
+            // When value changes during recomputation, upgrade dependent CHECK flags to DIRTY
+            for (let link = self.$_deps.$_first; link !== undefined; link = link.$_nextSub) {
+                const dep = link.$_consumer;
+                const depFlags = dep.$_flags;
+                if ((depFlags & (Flag.COMPUTING | Flag.DIRTY | Flag.CHECK)) === Flag.CHECK) {
+                    dep.$_flags = depFlags | Flag.DIRTY;
                 }
             }
-        } catch (e) {
-            // Per TC39 Signals proposal: cache the error and mark as clean with error flag
-            // The error will be rethrown on subsequent reads until a dependency changes
-            // Reuse valueSymbol for error storage since a computed can't have both value and error
-            // Increment version since the result changed (to error)
-            ++self.$_version;
-            self.$_value = e as T;
-            self.$_flags = (self.$_flags & ~Flag.HAS_VALUE) | Flag.HAS_ERROR;
-        } finally {
-            self.$_stamp = globalVersion;
-            endTracking(self, prev, prevTracked);
         }
+    } catch (e) {
+        // Per TC39 Signals proposal: cache the error and mark as clean with error flag
+        // The error will be rethrown on subsequent reads until a dependency changes
+        // Reuse valueSymbol for error storage since a computed can't have both value and error
+        // Increment version since the result changed (to error)
+        ++self.$_version;
+        self.$_value = e as T;
+        self.$_flags = (self.$_flags & ~Flag.HAS_VALUE) | Flag.HAS_ERROR;
+    } finally {
+        self.$_stamp = globalVersion;
+        endTracking(self, prev, prevTracked);
     }
 
     // Check if we have a cached error to rethrow (stored in valueSymbol)
