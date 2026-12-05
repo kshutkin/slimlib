@@ -19,9 +19,8 @@ export type SourceLink = {
     $_nextDep: SourceLink | undefined;
     $_prevSub: SourceLink | undefined;
     $_nextSub: SourceLink | undefined;
-    // Repeated observations point to the first live link for this source.
-    $_subscription: SourceLink | undefined;
-    $_observations: number;
+    // Whether this observation is linked into its source’s subscriber list.
+    $_subscribed: boolean;
 };
 
 /**
@@ -31,7 +30,7 @@ export type SourceLink = {
  * Both computed and effect nodes are plain objects and MUST initialize ALL
  * of these properties in the same order to ensure V8 hidden class monomorphism.
  * Property initialization order:
- *   $_sources, $_sourceCursor, $_deps, $_subscriptions, $_flags, $_version,
+ *   $_sources, $_sourceCursor, $_deps, $_flags, $_version,
  *   $_value, $_stamp, $_fn, $_equals
  *
  * Several fields serve different purposes depending on node type:
@@ -40,14 +39,12 @@ export type SourceLink = {
  *   $_fn     — Computed: getter function. Effect: runner function.
  *   $_equals — Computed: equality comparator. Effect: Object.is (unused, for hidden class monomorphism).
  *   $_deps   — Shared empty list until the first live subscription. Effects always keep the empty list.
- *   $_subscriptions — Optional lookup by source for long live source lists.
  *   $_version — Computed: value change counter. Effect: 0 (unused).
  */
 export type ReactiveNode = {
     $_sources: SourceLink | undefined;
     $_sourceCursor: SourceLink | undefined;
     $_deps: SourceDeps;
-    $_subscriptions: Map<SourceLink['$_source'], SourceLink> | undefined;
     $_flags: number;
     $_version: number;
     $_value: unknown;

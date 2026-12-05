@@ -42,15 +42,11 @@ export class SourceDeps {
 // A computed gets its own list on its first live subscription. Effects share this empty list.
 export const EMPTY_DEPS = new SourceDeps(noopGetter);
 
-// Short source lists can find repeat observations without an index.
-const subscriptionIndexThreshold = 8;
-
 /** Create a reactive node with identical field layout for computed and effect monomorphism. */
 export const createNode = (flags: number, stamp: number, fn: () => unknown, equals: (a: unknown, b: unknown) => boolean): ReactiveNode => ({
     $_sources: undefined,
     $_sourceCursor: undefined,
     $_deps: EMPTY_DEPS,
-    $_subscriptions: undefined,
     $_flags: flags,
     $_version: 0,
     $_value: undefined,
@@ -84,8 +80,7 @@ export const trackSource = (consumer: ReactiveNode, source: SourceLink['$_source
             $_nextDep: undefined,
             $_prevSub: undefined,
             $_nextSub: undefined,
-            $_subscription: undefined,
-            $_observations: 0,
+            $_subscribed: false,
         };
         if (previous === undefined) {
             consumer.$_sources = link;
@@ -184,48 +179,17 @@ export const makeLive = (node: ReactiveNode): void => {
     if (node.$_deps.$_first === undefined) return;
     node.$_flags |= Flag.LIVE;
     for (let link = node.$_sources; link !== undefined; link = link.$_nextDep) {
-        if (link.$_subscription === undefined) {
+        if (!link.$_subscribed) {
             attachSource(link);
             // A reentrant getter can discard this entry and the rest of the old list.
-            if (link.$_subscription === undefined) break;
+            if (!link.$_subscribed) break;
         }
     }
 };
 
-/** Attach a live observation to its source's subscriber list (or share an existing subscription). */
+/** Attach a live observation to its source's subscriber list. */
 const attachSource = (entry: SourceLink): void => {
-    const consumer = entry.$_consumer;
     const source = entry.$_source;
-    let subscriptions = consumer.$_subscriptions;
-    let link: SourceLink | undefined;
-
-    if (subscriptions !== undefined) {
-        link = subscriptions.get(source);
-    } else {
-        let count = 0;
-        for (let previous = consumer.$_sources; previous !== entry && previous !== undefined; previous = previous.$_nextDep) {
-            if (previous.$_source === source && previous.$_subscription !== undefined) {
-                link = previous.$_subscription;
-                break;
-            }
-            ++count;
-        }
-        if (link === undefined && count >= subscriptionIndexThreshold) {
-            subscriptions = consumer.$_subscriptions = new Map();
-            for (let previous = consumer.$_sources; previous !== entry && previous !== undefined; previous = previous.$_nextDep) {
-                if (previous.$_subscription !== undefined) {
-                    subscriptions.set(previous.$_source, previous.$_subscription);
-                }
-            }
-        }
-    }
-
-    if (link !== undefined) {
-        ++link.$_observations;
-        entry.$_subscription = link;
-        return;
-    }
-
     const direct = source.$_getter !== undefined;
     let deps: SourceDeps;
     if (direct) {
@@ -238,10 +202,8 @@ const attachSource = (entry: SourceLink): void => {
     }
 
     const previous = deps.$_last;
-    entry.$_subscription = entry;
-    entry.$_observations = 1;
+    entry.$_subscribed = true;
     entry.$_prevSub = previous;
-    subscriptions?.set(source, entry);
     if (previous === undefined) {
         deps.$_first = entry;
     } else {
@@ -254,14 +216,11 @@ const attachSource = (entry: SourceLink): void => {
     }
 };
 
-const detachSource = (entry: SourceLink): void => {
-    const link = entry.$_subscription;
-    if (link === undefined) return;
-    entry.$_subscription = undefined;
-    if (--link.$_observations !== 0) return;
+const detachSource = (link: SourceLink): void => {
+    if (!link.$_subscribed) return;
+    link.$_subscribed = false;
 
-    const source = entry.$_source;
-    entry.$_consumer.$_subscriptions?.delete(source);
+    const source = link.$_source;
     const direct = source.$_getter !== undefined;
     const deps = direct ? source : source.$_deps;
     const { $_prevSub: previous, $_nextSub: next } = link;
@@ -291,7 +250,6 @@ const detachSources = (link: SourceLink | undefined): void => {
 /** Detach push subscriptions while retaining observations for polling. */
 export const makeNonLive = (node: ReactiveNode): void => {
     node.$_flags &= ~Flag.LIVE;
-    node.$_subscriptions = undefined;
     detachSources(node.$_sources);
 };
 
@@ -301,7 +259,6 @@ export const clearSources = (node: ReactiveNode, retained?: SourceLink): void =>
     if (retained === undefined) {
         node.$_sources = undefined;
         node.$_sourceCursor = undefined;
-        node.$_subscriptions = undefined;
     } else {
         retained.$_nextDep = undefined;
     }
