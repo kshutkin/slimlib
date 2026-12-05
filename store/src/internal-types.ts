@@ -10,13 +10,12 @@ export type EffectDisposer = (flag?: typeof skipScopeRemoval) => void;
 /** An ordered observation that can also be the source's live subscriber link. */
 export type SourceLink = {
     // Stable source identity: the source metadata for a direct source, or the computed node.
-    $_source: SourceDeps | ReactiveNode;
-    $_node: ReactiveNode | undefined;
+    // Only the direct source metadata has a getter field.
+    $_source: SourceDeps | (ReactiveNode & { $_getter?: never });
     $_consumer: ReactiveNode;
     $_version: number;
     // Direct source: observed value. Computed source: unused (undefined).
     $_storedValue: unknown;
-    $_prevDep: SourceLink | undefined;
     $_nextDep: SourceLink | undefined;
     $_prevSub: SourceLink | undefined;
     $_nextSub: SourceLink | undefined;
@@ -32,7 +31,7 @@ export type SourceLink = {
  * Both computed and effect nodes are plain objects and MUST initialize ALL
  * of these properties in the same order to ensure V8 hidden class monomorphism.
  * Property initialization order:
- *   $_sources, $_sourceCursor, $_deps, $_subscriptions, $_flags, $_skipped, $_version,
+ *   $_sources, $_sourceCursor, $_deps, $_subscriptions, $_flags, $_version,
  *   $_value, $_stamp, $_fn, $_equals
  *
  * Several fields serve different purposes depending on node type:
@@ -50,7 +49,6 @@ export type ReactiveNode = {
     $_deps: SourceDeps;
     $_subscriptions: Map<SourceLink['$_source'], SourceLink> | undefined;
     $_flags: number;
-    $_skipped: number;
     $_version: number;
     $_value: unknown;
     $_stamp: number;

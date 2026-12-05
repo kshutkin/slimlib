@@ -16,11 +16,8 @@ import {
 
 function sourceLinks(node) {
     const links = [];
-    let previous;
     for (let link = node.$_sources; link !== undefined; link = link.$_nextDep) {
-        if (link.$_prevDep !== previous) throw new Error('Invalid source link');
         links.push(link);
-        previous = link;
     }
     return links;
 }

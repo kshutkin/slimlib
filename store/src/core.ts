@@ -45,37 +45,61 @@ export const EMPTY_DEPS = new SourceDeps(noopGetter);
 // Short source lists can find repeat observations without an index.
 const subscriptionIndexThreshold = 8;
 
-/** Append a new observation after the retained prefix. */
-export const appendSource = (
-    consumer: ReactiveNode,
-    source: SourceDeps | ReactiveNode,
-    node: ReactiveNode | undefined,
-    version: number,
-    storedValue: unknown
-): void => {
+/** Create a reactive node with identical field layout for computed and effect monomorphism. */
+export const createNode = (flags: number, stamp: number, fn: () => unknown, equals: (a: unknown, b: unknown) => boolean): ReactiveNode => ({
+    $_sources: undefined,
+    $_sourceCursor: undefined,
+    $_deps: EMPTY_DEPS,
+    $_subscriptions: undefined,
+    $_flags: flags,
+    $_version: 0,
+    $_value: undefined,
+    $_stamp: stamp,
+    $_fn: fn,
+    $_equals: equals,
+});
+
+/** Track a source observation for a consumer, reusing or replacing the cursor entry. */
+export const trackSource = (consumer: ReactiveNode, source: SourceLink['$_source'], version: number, storedValue: unknown): void => {
     const previous = consumer.$_sourceCursor;
-    const link: SourceLink = {
-        $_source: source,
-        $_node: node,
-        $_consumer: consumer,
-        $_version: version,
-        $_storedValue: storedValue,
-        $_prevDep: previous,
-        $_nextDep: undefined,
-        $_prevSub: undefined,
-        $_nextSub: undefined,
-        $_subscription: undefined,
-        $_observations: 0,
-    };
-    if (previous === undefined) {
-        consumer.$_sources = link;
+    const existing = previous === undefined ? consumer.$_sources : previous.$_nextDep;
+
+    if (existing === undefined || existing.$_source !== source) {
+        // Detach the old suffix before a repeated read returns to user code.
+        if (existing !== undefined) clearSources(consumer, previous);
+        if (
+            previous !== undefined &&
+            previous.$_source === source &&
+            source.$_getter !== undefined &&
+            previous.$_version === version &&
+            Object.is(previous.$_storedValue, storedValue)
+        ) {
+            return;
+        }
+        const link: SourceLink = {
+            $_source: source,
+            $_consumer: consumer,
+            $_version: version,
+            $_storedValue: storedValue,
+            $_nextDep: undefined,
+            $_prevSub: undefined,
+            $_nextSub: undefined,
+            $_subscription: undefined,
+            $_observations: 0,
+        };
+        if (previous === undefined) {
+            consumer.$_sources = link;
+        } else {
+            previous.$_nextDep = link;
+        }
+        consumer.$_sourceCursor = link;
+        if ((consumer.$_flags & (Flag.EFFECT | Flag.LIVE)) !== 0) {
+            attachSource(link);
+        }
     } else {
-        previous.$_nextDep = link;
-    }
-    consumer.$_sourceCursor = link;
-    const index = consumer.$_skipped++;
-    if ((consumer.$_flags & (Flag.EFFECT | Flag.LIVE)) !== 0) {
-        attachSource(consumer, link, index);
+        existing.$_version = version;
+        existing.$_storedValue = storedValue;
+        consumer.$_sourceCursor = existing;
     }
 };
 
@@ -105,13 +129,6 @@ export let currentComputing: ReactiveNode | undefined;
 export let tracked = true;
 
 /**
- * Set the tracked state for dependency tracking (internal use only)
- */
-export const setTracked = (value: boolean) => {
-    tracked = value;
-};
-
-/**
  * Add an effect to the batched set
  * PUSH PHASE: Part of effect scheduling during dirty propagation
  * Caller must check Flag.NEEDS_WORK before calling to avoid duplicates
@@ -126,11 +143,7 @@ export const batchedAdd = (node: ReactiveNode): void => {
     batched.push(node);
 };
 
-/**
- * Add a newly created effect to the batched set
- * Used during effect creation - new effects always have the highest ID
- * so we unconditionally update lastAddedId without checking order
- */
+/** Enqueue a new effect, whose creation ID is already the highest in the batch. */
 export const batchedAddNew = (node: ReactiveNode, effectId: number): void => {
     lastAddedId = effectId;
     batched.push(node);
@@ -170,34 +183,39 @@ export const makeLive = (node: ReactiveNode): void => {
     // Validation can invoke a getter that drops the last subscriber.
     if (node.$_deps.$_first === undefined) return;
     node.$_flags |= Flag.LIVE;
-    let index = 0;
     for (let link = node.$_sources; link !== undefined; link = link.$_nextDep) {
-        if (link.$_subscription === undefined && !attachSource(node, link, index)) break;
-        ++index;
+        if (link.$_subscription === undefined) {
+            attachSource(link);
+            // A reentrant getter can discard this entry and the rest of the old list.
+            if (link.$_subscription === undefined) break;
+        }
     }
 };
 
-/** Returns whether the observation is still subscribed after promoting its source. */
-const attachSource = (consumer: ReactiveNode, entry: SourceLink, index: number): boolean => {
+/** Attach a live observation to its source's subscriber list (or share an existing subscription). */
+const attachSource = (entry: SourceLink): void => {
+    const consumer = entry.$_consumer;
     const source = entry.$_source;
     let subscriptions = consumer.$_subscriptions;
-    if (subscriptions === undefined && index >= subscriptionIndexThreshold) {
-        subscriptions = consumer.$_subscriptions = new Map();
-        for (let previous = consumer.$_sources; previous !== entry && previous !== undefined; previous = previous.$_nextDep) {
-            if (previous.$_subscription !== undefined) {
-                subscriptions.set(previous.$_source, previous.$_subscription);
-            }
-        }
-    }
-
     let link: SourceLink | undefined;
+
     if (subscriptions !== undefined) {
         link = subscriptions.get(source);
     } else {
-        for (let previous = entry.$_prevDep; previous !== undefined; previous = previous.$_prevDep) {
+        let count = 0;
+        for (let previous = consumer.$_sources; previous !== entry && previous !== undefined; previous = previous.$_nextDep) {
             if (previous.$_source === source && previous.$_subscription !== undefined) {
                 link = previous.$_subscription;
                 break;
+            }
+            ++count;
+        }
+        if (link === undefined && count >= subscriptionIndexThreshold) {
+            subscriptions = consumer.$_subscriptions = new Map();
+            for (let previous = consumer.$_sources; previous !== entry && previous !== undefined; previous = previous.$_nextDep) {
+                if (previous.$_subscription !== undefined) {
+                    subscriptions.set(previous.$_source, previous.$_subscription);
+                }
             }
         }
     }
@@ -205,17 +223,17 @@ const attachSource = (consumer: ReactiveNode, entry: SourceLink, index: number):
     if (link !== undefined) {
         ++link.$_observations;
         entry.$_subscription = link;
-        return true;
+        return;
     }
 
-    const sourceNode = entry.$_node;
+    const direct = source.$_getter !== undefined;
     let deps: SourceDeps;
-    if (sourceNode === undefined) {
-        deps = source as SourceDeps;
+    if (direct) {
+        deps = source;
     } else {
-        deps = sourceNode.$_deps;
+        deps = source.$_deps;
         if (deps === EMPTY_DEPS) {
-            deps = sourceNode.$_deps = new SourceDeps(noopGetter);
+            deps = source.$_deps = new SourceDeps(noopGetter);
         }
     }
 
@@ -231,24 +249,21 @@ const attachSource = (consumer: ReactiveNode, entry: SourceLink, index: number):
     }
     deps.$_last = entry;
 
-    if (sourceNode !== undefined && (sourceNode.$_flags & Flag.LIVE) === 0) {
-        makeLive(sourceNode);
-        // A reentrant getter can discard this entry and the rest of the old list.
-        return entry.$_subscription !== undefined;
+    if (!direct && (source.$_flags & Flag.LIVE) === 0) {
+        makeLive(source);
     }
-    return true;
 };
 
-const detachSource = (consumer: ReactiveNode, entry: SourceLink): void => {
+const detachSource = (entry: SourceLink): void => {
     const link = entry.$_subscription;
     if (link === undefined) return;
     entry.$_subscription = undefined;
     if (--link.$_observations !== 0) return;
 
     const source = entry.$_source;
-    consumer.$_subscriptions?.delete(source);
-    const sourceNode = entry.$_node;
-    const deps = sourceNode === undefined ? (source as SourceDeps) : sourceNode.$_deps;
+    entry.$_consumer.$_subscriptions?.delete(source);
+    const direct = source.$_getter !== undefined;
+    const deps = direct ? source : source.$_deps;
     const { $_prevSub: previous, $_nextSub: next } = link;
     if (previous === undefined) {
         deps.$_first = next;
@@ -262,18 +277,22 @@ const detachSource = (consumer: ReactiveNode, entry: SourceLink): void => {
     }
     link.$_prevSub = link.$_nextSub = undefined;
 
-    if (sourceNode !== undefined && (sourceNode.$_flags & (Flag.EFFECT | Flag.LIVE)) === Flag.LIVE && deps.$_first === undefined) {
-        makeNonLive(sourceNode);
+    if (!direct && (source.$_flags & Flag.LIVE) !== 0 && deps.$_first === undefined) {
+        makeNonLive(source);
+    }
+};
+
+const detachSources = (link: SourceLink | undefined): void => {
+    for (; link !== undefined; link = link.$_nextDep) {
+        detachSource(link);
     }
 };
 
 /** Detach push subscriptions while retaining observations for polling. */
 export const makeNonLive = (node: ReactiveNode): void => {
     node.$_flags &= ~Flag.LIVE;
-    for (let link = node.$_sources; link !== undefined; link = link.$_nextDep) {
-        detachSource(node, link);
-    }
     node.$_subscriptions = undefined;
+    detachSources(node.$_sources);
 };
 
 /** Discard observations after the retained prefix, or all observations if omitted. */
@@ -282,18 +301,12 @@ export const clearSources = (node: ReactiveNode, retained?: SourceLink): void =>
     if (retained === undefined) {
         node.$_sources = undefined;
         node.$_sourceCursor = undefined;
-        node.$_skipped = 0;
+        node.$_subscriptions = undefined;
     } else {
         retained.$_nextDep = undefined;
     }
-    if (first === undefined) return;
-
-    first.$_prevDep = undefined;
-    if ((node.$_flags & (Flag.EFFECT | Flag.LIVE)) !== 0) {
-        for (let link: SourceLink | undefined = first; link !== undefined; link = link.$_nextDep) {
-            detachSource(node, link);
-        }
-        if (retained === undefined) node.$_subscriptions = undefined;
+    if (first !== undefined && (node.$_flags & (Flag.EFFECT | Flag.LIVE)) !== 0) {
+        detachSources(first);
     }
 };
 
@@ -365,29 +378,7 @@ export const scheduleFlush = (): void => {
  * PULL PHASE: Records dependencies during computation for future invalidation
  */
 export const trackStateDependency = <T>(deps: SourceDeps, cachedValue: T): void => {
-    // Callers guarantee tracked && currentComputing are true.
-    const consumer = currentComputing as ReactiveNode;
-    const previous = consumer.$_sourceCursor;
-    const existing = previous === undefined ? consumer.$_sources : previous.$_nextDep;
-
-    if (existing === undefined || existing.$_source !== deps) {
-        // Detach the old suffix before a repeated read returns to user code.
-        if (existing !== undefined) clearSources(consumer, previous);
-        if (
-            previous !== undefined &&
-            previous.$_source === deps &&
-            previous.$_version === deps.$_version &&
-            Object.is(previous.$_storedValue, cachedValue)
-        ) {
-            return;
-        }
-        appendSource(consumer, deps, undefined, deps.$_version, cachedValue);
-    } else {
-        existing.$_version = deps.$_version;
-        existing.$_storedValue = cachedValue;
-        consumer.$_sourceCursor = existing;
-        ++consumer.$_skipped;
-    }
+    trackSource(currentComputing as ReactiveNode, deps, deps.$_version, cachedValue);
 };
 
 /**
@@ -441,7 +432,6 @@ export const startTracking = (node: ReactiveNode): ReactiveNode | undefined => {
     // Clear the work flags and recalculate the computed-source flag during this run.
     node.$_flags = (node.$_flags & ~(Flag.DIRTY | Flag.CHECK | Flag.HAS_COMPUTED_SOURCE)) | Flag.COMPUTING;
     node.$_sourceCursor = undefined;
-    node.$_skipped = 0;
 
     const prev = currentComputing;
     currentComputing = node;
@@ -458,9 +448,9 @@ export const endTracking = (node: ReactiveNode, prev: ReactiveNode | undefined, 
     const retained = node.$_sourceCursor;
     const stale = retained === undefined ? node.$_sources : retained.$_nextDep;
     if ((flags & Flag.HAS_COMPUTED_SOURCE) !== 0) {
-        for (let link = node.$_sources; link !== stale && link !== undefined; link = link.$_nextDep) {
-            const sourceNode = link.$_node;
-            if (sourceNode !== undefined) link.$_version = sourceNode.$_version;
+        for (let link = node.$_sources; link !== stale; link = link!.$_nextDep) {
+            const source = link!.$_source;
+            if (source.$_getter === undefined) link!.$_version = source.$_version;
         }
     }
     if (stale !== undefined) clearSources(node, retained);
@@ -492,35 +482,47 @@ export const untracked = <T>(callback: () => T): T => {
  * @param sources - First source observation
  * @returns true if sources changed, false if unchanged
  */
-export const checkSources = (sources: SourceLink | undefined): boolean => {
+export const checkSources = (sources: SourceLink | undefined, poll = false): boolean => {
     const startVersion = globalVersion;
     const prevTracked = tracked;
     tracked = false;
-    for (let sourceEntry = sources; sourceEntry !== undefined; sourceEntry = sourceEntry.$_nextDep) {
-        const sourceNode = sourceEntry.$_node;
-        if (sourceNode === undefined) {
-            if (sourceEntry.$_version !== (sourceEntry.$_source as SourceDeps).$_version) {
-                tracked = prevTracked;
-                return true;
+    try {
+        for (let sourceEntry = sources; sourceEntry !== undefined; sourceEntry = sourceEntry.$_nextDep) {
+            const source = sourceEntry.$_source;
+            if (source.$_getter !== undefined) {
+                const currentDepsVersion = source.$_version;
+                if (sourceEntry.$_version !== currentDepsVersion) {
+                    if (poll) {
+                        const storedValue = sourceEntry.$_storedValue;
+                        const storedType = typeof storedValue;
+                        if (
+                            (storedValue === null || (storedType !== 'object' && storedType !== 'function')) &&
+                            Object.is(source.$_getter(), storedValue)
+                        ) {
+                            sourceEntry.$_version = currentDepsVersion;
+                            continue;
+                        }
+                    }
+                    return true;
+                }
+            } else {
+                // Access source to trigger its recomputation if needed
+                try {
+                    computedRead(source);
+                } catch {
+                    // Error counts as changed - caller will recompute and may handle differently
+                    return true;
+                }
+                // Check if source version changed (meaning its value changed)
+                // Early exit - endTracking will update all versions after recomputation
+                if (sourceEntry.$_version !== source.$_version) {
+                    return true;
+                }
             }
-            continue;
         }
-        // Access source to trigger its recomputation if needed
-        try {
-            computedRead(sourceNode);
-        } catch {
-            // Error counts as changed - caller will recompute and may handle differently
-            tracked = prevTracked;
-            return true;
-        }
-        // Check if source version changed (meaning its value changed)
-        // Early exit - endTracking will update all versions after recomputation
-        if (sourceEntry.$_version !== sourceNode.$_version) {
-            tracked = prevTracked;
-            return true;
-        }
+        // Pulling a later computed may have changed a source already checked above.
+        return !poll && startVersion !== globalVersion;
+    } finally {
+        tracked = prevTracked;
     }
-    tracked = prevTracked;
-    // Pulling a later computed may have changed a source already checked above.
-    return startVersion !== globalVersion;
 };

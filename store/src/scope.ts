@@ -49,8 +49,7 @@ export const scope = (callback?: ScopeCallback, parent: Scope | undefined = acti
 
     ctx[trackSymbol] = new DisposerNode(run);
     ctx[parentSymbol] = parent;
-    const parentDisposers = parent?.[trackSymbol] as DisposerNode | undefined;
-    let registration = parentDisposers === undefined ? undefined : registerDisposer(parentDisposers, run);
+    let registration = registerDisposer(parent, run);
 
     // Run initial callback if provided
     if (callback) {

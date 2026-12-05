@@ -1,10 +1,9 @@
-import { batchedAddNew, checkSources, clearSources, EMPTY_DEPS, endTracking, scheduleFlush, startTracking, tracked } from './core';
+import { batchedAddNew, checkSources, clearSources, createNode, endTracking, scheduleFlush, startTracking, tracked } from './core';
 import { cycleMessage, registerEffect, unregisterEffect, warnIfNoActiveScope } from './debug';
-import { type DisposerNode, registerDisposer, unlinkDisposer } from './disposer-list';
+import { registerDisposer, unlinkDisposer } from './disposer-list';
 import { Flag } from './flags';
 import { activeScope, setActiveScope } from './globals';
-import { trackSymbol } from './symbols';
-import type { EffectDisposer, ReactiveNode } from './internal-types';
+import type { EffectDisposer } from './internal-types';
 import type { EffectCleanup } from './types';
 
 // biome-ignore lint/suspicious/noConstEnum: optimization
@@ -85,10 +84,6 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
     // Warn if effect is created without an active scope (only in DEV mode when enabled)
     warnIfNoActiveScope(activeScope);
 
-    // Declare node first so the runner closure can capture it.
-    // The variable will be assigned before the runner is ever called.
-    let node: ReactiveNode;
-
     const effectScope = activeScope;
 
     // Define the runner function BEFORE creating the node so that $_fn
@@ -144,29 +139,8 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
         }
     };
 
-    // Create effect node as a plain object with IDENTICAL initial field types
-    // as computed nodes to ensure V8 hidden class monomorphism (Fix #2):
-    //   $_deps:   shared empty SourceDeps (never used for effects)
-    //   $_fn:     runner (function, same as computed's getter)
-    //   $_equals: Object.is (function, same as computed's equality comparator)
-    //
-    // $_value: stores cleanup function returned by the effect callback
-    // $_stamp: creation order counter for effect scheduling
-    node = {
-        $_sources: undefined,
-        $_sourceCursor: undefined,
-        $_deps: EMPTY_DEPS,
-        $_subscriptions: undefined,
-        $_flags: Flag.DIRTY | Flag.EFFECT,
-        $_skipped: 0,
-        $_version: 0,
-        $_value: undefined as unknown,
-        $_stamp: ++effectCreationCounter,
-        $_fn: runner,
-        $_equals: Object.is,
-    } as unknown as ReactiveNode;
-
-    const effectId = node.$_stamp;
+    const effectId = ++effectCreationCounter;
+    const node = createNode(Flag.DIRTY | Flag.EFFECT, effectId, runner, Object.is);
 
     const dispose: EffectDisposer = (flag = undefined) => {
         // Manual disposal may be followed by scope disposal or cleanup re-entry.
@@ -187,15 +161,13 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
         }
     };
 
-    const disposers = effectScope?.[trackSymbol] as DisposerNode | undefined;
-    let registration = disposers === undefined ? undefined : registerDisposer(disposers, dispose);
+    let registration = registerDisposer(effectScope, dispose);
 
     // ----------------------------------------------------------------
     // Initial scheduling (triggers first PULL when flush runs)
     // ----------------------------------------------------------------
     // Trigger first run via batched queue
     // node is already dirty
-    // and effect is for sure with the latest id so we directly adding without the sort
     if (eager === EffectOptionsValues.DEFERRED) {
         batchedAddNew(node, effectId);
         scheduleFlush();

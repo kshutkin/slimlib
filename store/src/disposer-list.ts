@@ -1,5 +1,6 @@
-import { skipScopeRemoval } from './symbols';
+import { skipScopeRemoval, trackSymbol } from './symbols';
 import type { EffectDisposer } from './internal-types';
+import type { Scope } from './types';
 
 export class DisposerNode {
     constructor(
@@ -9,7 +10,9 @@ export class DisposerNode {
     ) {}
 }
 
-export const registerDisposer = (head: DisposerNode, disposer: EffectDisposer): DisposerNode => {
+export const registerDisposer = (scope: Scope | undefined, disposer: EffectDisposer): DisposerNode | undefined => {
+    const head = scope?.[trackSymbol] as DisposerNode | undefined;
+    if (head === undefined) return;
     const previous = head.$_previous;
     const node = new DisposerNode(disposer, head, previous);
     previous.$_next = node;
