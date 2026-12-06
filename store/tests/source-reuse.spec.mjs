@@ -48,11 +48,11 @@ describe('source read tracking', () => {
                 return value;
             });
             expect(sum()).toBe(1000);
-            expect(sourceLinks(node)).toHaveLength(kind === 'computed' ? 1000 : 1);
+            expect(sourceLinks(node)).toHaveLength(1);
             if (kind !== 'state') source.set(2);
             else source.value = 2;
             expect(sum()).toBe(2000);
-            expect(sourceLinks(node)).toHaveLength(kind === 'computed' ? 1000 : 1);
+            expect(sourceLinks(node)).toHaveLength(1);
         });
     }
 
@@ -103,6 +103,10 @@ describe('source read tracking', () => {
 
     it('keeps computed observations separate when a source changes between reads', () => {
         const source = signal(1);
+        const unrelated = signal(0);
+        effect(() => {
+            unrelated();
+        }, EffectOptions.EAGER);
         const derived = computed(() => source() * 2);
         let node;
         const result = computed(() => {
@@ -112,7 +116,58 @@ describe('source read tracking', () => {
             return before + derived();
         });
         expect(result()).toBe(6);
-        expect(sourceLinks(node)).toHaveLength(2);
+        expect(sourceLinks(node).map(link => link.$_version)).toEqual([1, 2]);
+
+        unrelated.set(1);
+        expect(result()).toBe(8);
+        expect(sourceLinks(node).map(link => link.$_version)).toEqual([2]);
+    });
+
+    it('records a single direct read before an indirect refresh changes its version', () => {
+        const source = signal(1);
+        const unrelated = signal(0);
+        effect(() => {
+            unrelated();
+        }, EffectOptions.EAGER);
+        const derived = computed(source);
+        const indirect = computed(derived);
+        let node;
+        const result = computed(() => {
+            node = currentComputing;
+            const before = derived();
+            source.set(2);
+            indirect();
+            return before;
+        });
+        expect(result()).toBe(1);
+        const [direct] = sourceLinks(node);
+        expect(direct.$_version).toBe(1);
+        expect(direct.$_source.$_version).toBe(2);
+        unrelated.set(1);
+        expect(result()).toBe(2);
+    });
+
+    it('leaves the sources cleared when refreshing a repeated computed disposes its consumer', () => {
+        const source = signal(1);
+        const trigger = signal(false);
+        const derived = computed(() => {
+            const value = source();
+            if (value === 2) stop();
+            return value;
+        });
+        let node;
+        const stop = effect(() => {
+            node = currentComputing;
+            const update = trigger();
+            derived();
+            if (update) {
+                source.set(2);
+                expect(derived()).toBe(2);
+            }
+        }, EffectOptions.EAGER);
+        trigger.set(true);
+        flushEffects();
+        expect(sourceLinks(node)).toHaveLength(0);
     });
 
     it('keeps separate observations when raw state changes without notification', () => {

@@ -402,13 +402,7 @@ export const endTracking = (node: ReactiveNode, prev: ReactiveNode | undefined, 
     tracked = prevTracked;
     const retained = node.$_sourceCursor;
     const stale = retained === undefined ? node.$_sources : retained.$_nextDep;
-    // biome-ignore lint/suspicious/noAssignInExpressions: optimization
-    if (((node.$_flags &= ~Flag.COMPUTING) & Flag.HAS_COMPUTED_SOURCE) !== 0) {
-        for (let link = node.$_sources; link !== stale; link = (link as SourceLink).$_nextDep) {
-            const source = (link as SourceLink).$_source;
-            if (source.$_getter === undefined) (link as SourceLink).$_version = source.$_version;
-        }
-    }
+    node.$_flags &= ~Flag.COMPUTING;
     if (stale !== undefined) clearSources(node, retained);
 };
 

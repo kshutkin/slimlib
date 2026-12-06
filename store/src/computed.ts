@@ -1,29 +1,57 @@
-import { checkSources, createNode, currentComputing, endTracking, globalVersion, startTracking, tracked, trackSource } from './core';
+import {
+    checkSources,
+    clearSources,
+    createNode,
+    currentComputing,
+    endTracking,
+    globalVersion,
+    startTracking,
+    tracked,
+    trackSource,
+} from './core';
 import { cycleMessage } from './debug';
 import { Flag } from './flags';
-import type { ReactiveNode } from './internal-types';
+import type { ReactiveNode, SourceLink } from './internal-types';
 import type { Computed } from './types';
 
 /**
  * Read function for computed nodes
  */
 export function computedRead<T>(self: ReactiveNode): T {
-    // ===== PULL PHASE: Register this computed as a dependency of the current consumer =====
-    // Track if someone is reading us
     const consumer = currentComputing;
+    let observation: SourceLink | undefined;
+    let repeated: SourceLink | undefined;
     if (tracked && consumer !== undefined) {
         const previous = consumer.$_sourceCursor;
         const existing = previous === undefined ? consumer.$_sources : previous.$_nextDep;
-        if (existing !== undefined && existing.$_source === self) {
-            consumer.$_sourceCursor = existing;
+        if (previous !== undefined && previous.$_source === self) {
+            if (existing !== undefined && existing.$_source !== self) clearSources(consumer, previous);
+            repeated = previous;
         } else {
-            trackSource(consumer, self, 0, undefined);
+            if (existing !== undefined && existing.$_source === self) {
+                consumer.$_sourceCursor = existing;
+            } else {
+                trackSource(consumer, self, 0, undefined);
+            }
+            observation = consumer.$_sourceCursor;
         }
         consumer.$_flags |= Flag.HAS_COMPUTED_SOURCE;
     }
 
-    refreshComputed(self);
-    if ((self.$_flags & Flag.HAS_ERROR) !== 0) throw self.$_value;
+    const flags = self.$_flags;
+    const cacheHit =
+        (flags & (Flag.DIRTY | Flag.CHECK | Flag.COMPUTING | Flag.HAS_ERROR | Flag.HAS_VALUE)) === Flag.HAS_VALUE &&
+        (self.$_stamp === globalVersion || (flags & Flag.LIVE) !== 0);
+    if (!cacheHit) refreshComputed(self);
+
+    if (observation !== undefined) {
+        observation.$_version = self.$_version;
+    } else if (repeated !== undefined && repeated.$_version !== self.$_version && consumer?.$_sourceCursor === repeated) {
+        // Refresh can dispose the consumer and clear its cursor.
+        trackSource(consumer, self, self.$_version, undefined);
+    }
+
+    if (!cacheHit && (self.$_flags & Flag.HAS_ERROR) !== 0) throw self.$_value;
     return self.$_value as T;
 }
 
