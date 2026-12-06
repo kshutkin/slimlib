@@ -32,4 +32,7 @@ export const enum Flag {
 
     // PULL PHASE: Has at least one computed source that may need refreshing.
     HAS_COMPUTED_SOURCE = 1 << 7, // 128 - has computed dependency
+
+    // PUSH PHASE: Keep upstream subscriptions until the outermost tracking run ends.
+    PENDING_NON_LIVE = 1 << 8,
 }

@@ -87,6 +87,49 @@ describe('source read tracking', () => {
         });
     }
 
+    it.each([false, true])('preserves a later computed’s invalidation during a repeated read (nested: %s)', nested => {
+        const phase = signal(0);
+        const source = signal(0);
+        const payload = signal(0);
+        const repeated = computed(() => 0);
+        const later = computed(() => source() + untracked(payload));
+        let updated = false;
+        const values = [];
+
+        effect(() => {
+            const step = phase();
+            repeated();
+            repeated();
+            if (step === 1 && !updated) {
+                updated = true;
+                if (nested) {
+                    // A nested subscriber can attach and detach before this run reads later again.
+                    effect(() => {
+                        later();
+                    }, EffectOptions.EAGER)();
+                }
+                payload.set(1);
+                source.set(1);
+                source.set(0);
+            }
+            if (step < 2) values.push(later());
+        }, EffectOptions.EAGER);
+        expect(values).toEqual([0]);
+
+        phase.set(1);
+        flushEffects();
+        flushEffects();
+        expect(values.at(-1)).toBe(1);
+
+        // Once the effect drops the computed, polling can skip reverted writes again.
+        phase.set(2);
+        flushEffects();
+        payload.set(2);
+        source.set(1);
+        source.set(0);
+        expect(later()).toBe(1);
+    });
+
     it('keeps separate observations when a signal is written between reads', () => {
         const source = signal(1);
         let node;

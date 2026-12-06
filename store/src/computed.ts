@@ -25,7 +25,10 @@ export function computedRead<T>(self: ReactiveNode): T {
         const previous = consumer.$_sourceCursor;
         const existing = previous === undefined ? consumer.$_sources : previous.$_nextDep;
         if (previous !== undefined && previous.$_source === self) {
-            if (existing !== undefined && existing.$_source !== self) clearSources(consumer, previous);
+            if (existing !== undefined && existing.$_source !== self) {
+                // A later read can restore a computed from the discarded suffix.
+                clearSources(consumer, previous, true);
+            }
             repeated = previous;
         } else {
             if (existing !== undefined && existing.$_source === self) {

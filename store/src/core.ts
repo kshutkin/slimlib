@@ -216,7 +216,9 @@ const attachSource = (entry: SourceLink): void => {
     }
 };
 
-const detachSource = (link: SourceLink): void => {
+let pendingNonLive: ReactiveNode[] | undefined;
+
+const detachSource = (link: SourceLink, deferNonLive: boolean): void => {
     if (!link.$_subscribed) return;
     link.$_subscribed = false;
 
@@ -236,25 +238,31 @@ const detachSource = (link: SourceLink): void => {
     }
     link.$_prevSub = link.$_nextSub = undefined;
 
-    if (!direct && (source.$_flags & Flag.LIVE) !== 0 && deps.$_first === undefined) {
-        makeNonLive(source);
+    if (!direct && (source.$_flags & (Flag.LIVE | Flag.PENDING_NON_LIVE)) === Flag.LIVE && deps.$_first === undefined) {
+        if (deferNonLive) {
+            source.$_flags |= Flag.PENDING_NON_LIVE;
+            pendingNonLive ??= [];
+            pendingNonLive.push(source);
+        } else {
+            makeNonLive(source);
+        }
     }
 };
 
-const detachSources = (link: SourceLink | undefined): void => {
+const detachSources = (link: SourceLink | undefined, deferNonLive: boolean): void => {
     for (; link !== undefined; link = link.$_nextDep) {
-        detachSource(link);
+        detachSource(link, deferNonLive);
     }
 };
 
 /** Detach push subscriptions while retaining observations for polling. */
 export const makeNonLive = (node: ReactiveNode): void => {
     node.$_flags &= ~Flag.LIVE;
-    detachSources(node.$_sources);
+    detachSources(node.$_sources, false);
 };
 
 /** Discard observations after the retained prefix, or all observations if omitted. */
-export const clearSources = (node: ReactiveNode, retained?: SourceLink): void => {
+export const clearSources = (node: ReactiveNode, retained?: SourceLink, deferNonLive = false): void => {
     const first = retained === undefined ? node.$_sources : retained.$_nextDep;
     if (retained === undefined) {
         node.$_sources = undefined;
@@ -263,7 +271,7 @@ export const clearSources = (node: ReactiveNode, retained?: SourceLink): void =>
         retained.$_nextDep = undefined;
     }
     if (first !== undefined && (node.$_flags & (Flag.EFFECT | Flag.LIVE)) !== 0) {
-        detachSources(first);
+        detachSources(first, deferNonLive);
     }
 };
 
@@ -404,6 +412,14 @@ export const endTracking = (node: ReactiveNode, prev: ReactiveNode | undefined, 
     const stale = retained === undefined ? node.$_sources : retained.$_nextDep;
     node.$_flags &= ~Flag.COMPUTING;
     if (stale !== undefined) clearSources(node, retained);
+
+    if (prev === undefined && pendingNonLive !== undefined) {
+        for (const source of pendingNonLive) {
+            source.$_flags &= ~Flag.PENDING_NON_LIVE;
+            if (source.$_deps.$_first === undefined) makeNonLive(source);
+        }
+        pendingNonLive = undefined;
+    }
 };
 
 /**
