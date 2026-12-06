@@ -22,6 +22,13 @@ export function computedRead<T>(self: ReactiveNode): T {
         consumer.$_flags |= Flag.HAS_COMPUTED_SOURCE;
     }
 
+    refreshComputed(self);
+    if ((self.$_flags & Flag.HAS_ERROR) !== 0) throw self.$_value;
+    return self.$_value as T;
+}
+
+/** Refresh a computed's cache without reading its value or tracking it. */
+export function refreshComputed(self: ReactiveNode): void {
     const flags = self.$_flags;
 
     // Cycle detection: if this computed is already being computed, we have a cycle
@@ -37,15 +44,13 @@ export function computedRead<T>(self: ReactiveNode): T {
     if ((flags & (Flag.DIRTY | Flag.CHECK)) === 0 && hasCached) {
         // Fast-path: nothing has changed globally since last read, or live node is already valid.
         if (self.$_stamp === globalVersion || (flags & Flag.LIVE) !== 0) {
-            if ((flags & Flag.HAS_ERROR) !== 0) throw self.$_value;
-            return self.$_value as T;
+            return;
         }
 
         // Non-live nodes poll sources instead of receiving push notifications.
         if (!checkSources(self.$_sources, true)) {
             self.$_stamp = globalVersion;
-            if ((self.$_flags & Flag.HAS_ERROR) !== 0) throw self.$_value;
-            return self.$_value as T;
+            return;
         }
         self.$_flags = flags | Flag.DIRTY;
     } else if ((flags & (Flag.DIRTY | Flag.CHECK | Flag.HAS_COMPUTED_SOURCE)) === (Flag.CHECK | Flag.HAS_COMPUTED_SOURCE) && hasCached) {
@@ -55,8 +60,7 @@ export function computedRead<T>(self: ReactiveNode): T {
             // Sources unchanged, clear CHECK flag and return cached value
             self.$_flags = flags & ~Flag.CHECK;
             self.$_stamp = globalVersion;
-            if ((flags & Flag.HAS_ERROR) !== 0) throw self.$_value;
-            return self.$_value as T;
+            return;
         }
     }
 
@@ -64,10 +68,10 @@ export function computedRead<T>(self: ReactiveNode): T {
     const prevTracked = tracked;
     const prev = startTracking(self);
     try {
-        const newValue = (self.$_fn as () => T)();
+        const newValue = self.$_fn();
 
         // Check if value actually changed (common path: no error recovery)
-        const changed = (flags & Flag.HAS_VALUE) === 0 || !(self.$_equals as (a: T, b: T) => boolean)(self.$_value as T, newValue);
+        const changed = (flags & Flag.HAS_VALUE) === 0 || !(self.$_equals as (a: unknown, b: unknown) => boolean)(self.$_value, newValue);
 
         if (changed) {
             self.$_value = newValue;
@@ -90,19 +94,12 @@ export function computedRead<T>(self: ReactiveNode): T {
         // Reuse valueSymbol for error storage since a computed can't have both value and error
         // Increment version since the result changed (to error)
         ++self.$_version;
-        self.$_value = e as T;
+        self.$_value = e;
         self.$_flags = (self.$_flags & ~Flag.HAS_VALUE) | Flag.HAS_ERROR;
     } finally {
         self.$_stamp = globalVersion;
         endTracking(self, prev, prevTracked);
     }
-
-    // Check if we have a cached error to rethrow (stored in valueSymbol)
-    if ((self.$_flags & Flag.HAS_ERROR) !== 0) {
-        throw self.$_value;
-    }
-
-    return self.$_value as T;
 }
 
 /**

@@ -12,7 +12,7 @@
  *   - Update cached value and version
  */
 
-import { computedRead } from './computed';
+import { computedRead, refreshComputed } from './computed';
 import { Flag } from './flags';
 import { maxFlushIterations, scheduler } from './globals';
 import { unwrap } from './symbols';
@@ -462,16 +462,15 @@ export const checkSources = (sources: SourceLink | undefined, poll = false): boo
                     return true;
                 }
             } else {
-                // Access source to trigger its recomputation if needed
+                // Refresh the source so its cached error and version are current.
                 try {
-                    computedRead(source);
+                    refreshComputed(source);
                 } catch {
                     // Error counts as changed - caller will recompute and may handle differently
                     return true;
                 }
-                // Check if source version changed (meaning its value changed)
-                // Early exit - endTracking will update all versions after recomputation
-                if (sourceEntry.$_version !== source.$_version) {
+                // A cached error also makes the caller recompute.
+                if ((source.$_flags & Flag.HAS_ERROR) !== 0 || sourceEntry.$_version !== source.$_version) {
                     return true;
                 }
             }
