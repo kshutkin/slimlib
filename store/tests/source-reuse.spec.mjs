@@ -87,11 +87,19 @@ describe('source read tracking', () => {
         });
     }
 
-    it.each([false, true])('preserves a later computed’s invalidation during a repeated read (nested: %s)', nested => {
+    it.each([
+        ['computed', false],
+        ['computed', true],
+        ['signal', false],
+        ['state', false],
+        ['branch switch', false],
+    ])('preserves a later computed’s invalidation after %s reads (nested: %s)', (kind, nested) => {
         const phase = signal(0);
         const source = signal(0);
         const payload = signal(0);
-        const repeated = computed(() => 0);
+        const repeatedSource = kind === 'state' ? state({ value: 0 }) : signal(0);
+        const repeated = kind === 'computed' ? computed(repeatedSource) : kind === 'state' ? () => repeatedSource.value : repeatedSource;
+        const replacement = signal(0);
         const later = computed(() => source() + untracked(payload));
         let updated = false;
         const values = [];
@@ -99,7 +107,11 @@ describe('source read tracking', () => {
         effect(() => {
             const step = phase();
             repeated();
-            repeated();
+            if (kind === 'branch switch' && step !== 0) {
+                replacement();
+            } else {
+                repeated();
+            }
             if (step === 1 && !updated) {
                 updated = true;
                 if (nested) {

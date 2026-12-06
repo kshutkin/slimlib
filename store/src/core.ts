@@ -61,8 +61,8 @@ export const trackSource = (consumer: ReactiveNode, source: SourceLink['$_source
     const existing = previous === undefined ? consumer.$_sources : previous.$_nextDep;
 
     if (existing === undefined || existing.$_source !== source) {
-        // Detach the old suffix before a repeated read returns to user code.
-        if (existing !== undefined) clearSources(consumer, previous);
+        // Unlink the old suffix immediately and keep dropped computeds live in case they are read again.
+        if (existing !== undefined) clearSources(consumer, previous, true);
         if (
             previous !== undefined &&
             previous.$_source === source &&
