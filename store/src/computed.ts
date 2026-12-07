@@ -49,9 +49,9 @@ export function computedRead<T>(self: ReactiveNode): T {
 
     if (observation !== undefined) {
         observation.$_version = self.$_version;
-    } else if (repeated !== undefined && repeated.$_version !== self.$_version && consumer?.$_sourceCursor === repeated) {
+    } else if (repeated !== undefined && repeated.$_version !== self.$_version) {
         // Refresh can dispose the consumer and clear its cursor.
-        trackSource(consumer, self, self.$_version, undefined);
+        if ((consumer as ReactiveNode).$_sourceCursor === repeated) trackSource(consumer as ReactiveNode, self, self.$_version, undefined);
     }
 
     if (!cacheHit && (self.$_flags & Flag.HAS_ERROR) !== 0) throw self.$_value;

@@ -83,13 +83,12 @@ class StateHandler implements ProxyHandler<object> {
             let cached = methodCache.get(p);
             if (cached === undefined) {
                 // Capture method reference at cache time to avoid re-reading on each call
-                const method = propValue as (...args: unknown[]) => unknown;
                 cached = (...args: unknown[]) => {
                     // Unwrap in-place - args is already a new array from rest params
                     for (let i = 0, len = args.length; i < len; ++i) {
                         args[i] = unwrapValue(args[i]);
                     }
-                    const result = method.apply(target, args);
+                    const result = (propValue as (...args: unknown[]) => unknown).apply(target, args);
                     // PUSH PHASE: Notify after function call (function may have mutated state)
                     // Only notify if we're NOT currently inside an effect/computed execution
                     // to avoid infinite loops when reading during effect
