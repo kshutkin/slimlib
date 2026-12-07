@@ -37,8 +37,8 @@ export function computedRead<T>(self: ReactiveNode): T {
                 trackSource(consumer, self, 0, undefined);
             }
             observation = consumer.$_sourceCursor;
+            consumer.$_flags |= Flag.HAS_COMPUTED_SOURCE;
         }
-        consumer.$_flags |= Flag.HAS_COMPUTED_SOURCE;
     }
 
     const flags = self.$_flags;
