@@ -1,4 +1,3 @@
-import { safeForEach } from './debug';
 import { activeScope } from './globals';
 import { parentSymbol, skipScopeRemoval, trackSymbol } from './symbols';
 import type { DisposalOwner, EffectDisposer } from './internal-types';
@@ -79,7 +78,15 @@ export const drainDisposers = (head: DisposerList): void => {
     head.$_next = head.$_previous = head;
     const cleanups = head.$_cleanups;
     if (cleanups !== undefined) {
-        safeForEach(cleanups);
+        const len = cleanups.length;
+        for (let i = 0; i < len; ++i) {
+            const cleanup = cleanups[i];
+            try {
+                cleanup?.();
+            } catch (e) {
+                console.error(e);
+            }
+        }
         cleanups.length = 0;
     }
 };

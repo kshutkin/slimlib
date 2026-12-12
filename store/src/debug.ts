@@ -33,20 +33,6 @@ export const debugConfig = (flags: number): void => {
 };
 
 /**
- * Safely call each function in an iterable, logging any errors to console
- */
-export const safeForEach = (fns: Array<(() => void) | undefined>): void => {
-    for (let i = 0, len = fns.length; i < len; ++i) {
-        const fn = fns[i];
-        try {
-            fn?.();
-        } catch (e) {
-            console.error(e);
-        }
-    }
-};
-
-/**
  * Warn if writing inside a computed (not an effect)
  * Only runs in DEV mode and when configured
  */
