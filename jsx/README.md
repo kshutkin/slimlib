@@ -114,7 +114,7 @@ flushEffects(); // commit both
 Internally, `@slimlib/jsx` calls `effect(fn, EffectOptions.EAGER)` for the bindings it sets up. This has three consequences worth knowing:
 
 - **First-run errors propagate to `render()`.** A function-child that throws, or a `forEach` body that returns a non-Node, will throw synchronously from `render()` — you get a real stack trace at the call site and can wrap in `try/catch`. With the default `DEFERRED` mode those errors would be swallowed and logged by the scheduler's flush loop.
-- **`activeScope` is the render scope during initial wiring.** Function-child effects and per-item `forEach` scopes are parented correctly without any internal `activeScope` capture.
+- **Bindings inherit the render context.** An effect becomes the active owner during its callback, and JSX context lookup follows its parent link back toward the render scope.
 - **No microtask gap.** Calls that observe the DOM right after `render()` (e.g. `connectedCallback`, integration tests, snapshot serializers) see the final tree without needing `flushEffects()` or `await Promise.resolve()`.
 
 User-land `effect()` calls inside your components remain deferred by default — only the renderer's internal wiring is eager.
@@ -448,7 +448,7 @@ The factory only affects elements created during the callback; once it returns, 
 
 ## Design Notes
 
-- **One scope per `render()` call, with sub-scopes per dynamic boundary.** Components do NOT create their own scopes. Every function-child boundary (`{() => ...}`) and every `forEach` row gets a sub-scope that is disposed and replaced on re-run, so `on:` listeners, `ref` callbacks, and inner `effect()` calls don't leak when conditionals flip or list rows are removed.
+- **Each `render()` creates a scope.** Function children reuse their binding effect and release the previous subtree’s effects, listeners, and refs before rebuilding it. Each keyed `forEach` row keeps its own scope until the row is removed or the list is disposed.
 - **Scheduler-agnostic commit.** `@slimlib/jsx` never calls `flushEffects()` internally — that would silently force _every_ pending `@slimlib/store` effect (including ones from other packages) to run on the renderer's terms. Instead, the renderer enqueues effects via the store's scheduler and trusts the host to decide commit timing. See [Commit timing](#commit-timing) for the two supported modes.
 - **DocumentFragment only when needed.** When a component returns a single Node, the renderer inserts it directly. Fragment wrapping is reserved for primitives, arrays, and function-children — keeping deep-tree mounts cheap.
 - **Keyed reconciliation lives in a sub-entry.** `forEach` is opt-in via `@slimlib/jsx/for-each` so apps that don't need keyed lists don't pay for the diff algorithm. A reverse-walk reorder using `nextSibling` checks avoids the LIS step; reconcile is wrapped in `untracked()` to prevent the outer effect from re-subscribing on item writes.

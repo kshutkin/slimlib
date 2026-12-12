@@ -1,20 +1,18 @@
 import { DEV } from 'esm-env';
 
-import type { Scope } from './types';
+import type { ScopeParent } from './types';
 
 /**
- * Active scope for effect tracking
- * When set, effects created will be tracked to this scope
- * Can be set via setActiveScope() or automatically during scope() callbacks
+ * Active owner for nested effects and scopes during a scope or effect callback.
  */
-export let activeScope: Scope | undefined;
+export let activeScope: ScopeParent | undefined;
 
 /**
  * Set the active scope for effect tracking
  * Effects created outside of a scope() callback will be tracked to this scope
  * Pass undefined to clear the active scope
  */
-export const setActiveScope = (scope: Scope | undefined): void => {
+export const setActiveScope = (scope: ScopeParent | undefined): void => {
     activeScope = scope;
 };
 

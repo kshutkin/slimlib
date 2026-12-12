@@ -4,8 +4,10 @@
 
 import type { SourceDeps } from './core';
 import type { skipScopeRemoval } from './symbols';
+import type { ScopeParent } from './types';
 
 export type EffectDisposer = (flag?: typeof skipScopeRemoval) => void;
+export type DisposalOwner = EffectDisposer & ScopeParent;
 
 /** An ordered observation that can also be the source's live subscriber link. */
 export type SourceLink = {

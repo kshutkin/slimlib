@@ -1,8 +1,8 @@
 import { DEV } from 'esm-env';
 
-import { effect, scope, signal, untracked } from '@slimlib/store';
+import { activeScope, disposeScopeChildren, effect, registerScopeCleanup, scope, signal, untracked } from '@slimlib/store';
 
-import type { Scope, ScopeCallback, Signal } from '@slimlib/store';
+import type { ScopeParent, Signal } from '@slimlib/store';
 import type { Child, Component, ElementType, Primitive, Props } from './types';
 
 /**
@@ -11,17 +11,8 @@ import type { Child, Component, ElementType, Primitive, Props } from './types';
  */
 export const Fragment: Component<{ children?: Child }> = props => props.children;
 
-/**
- * Module-level "current dispose register". `render()` sets this before building the tree
- * and clears it after. Non-effect cleanups (ref-null callbacks, event listener removal)
- * register through here. Effects register with the active store scope automatically.
- *
- * Manipulated via inlined `prev = currentOnDispose; currentOnDispose = …` swaps at
- * render(), appendChild() function-child, and forEach() per-item sites; restored in a
- * `finally` block for nesting safety. Cleanup registration is inlined as well:
- * `if (currentOnDispose !== null) currentOnDispose(cb);`.
- */
-let currentOnDispose: ((cb: () => void) => void) | null = null;
+// Keep refs and listeners with the render, binding, or row that created them.
+let currentOwner: ScopeParent | undefined;
 
 /**
  * Module-level current XML namespace. When set, `createElementArray` uses
@@ -97,13 +88,13 @@ const setProperty = (element: Element, key: string, value: unknown): void => {
         if (typeof value === 'function') {
             const listener = value as EventListener;
             element.addEventListener(eventName, listener);
-            currentOnDispose?.(() => element.removeEventListener(eventName, listener));
+            registerScopeCleanup(currentOwner, () => element.removeEventListener(eventName, listener));
         }
     } else if (key === 'ref') {
         if (typeof value === 'function') {
             const refFn = value as (e: Element | null) => void;
             refFn(element);
-            currentOnDispose?.(() => refFn(null));
+            registerScopeCleanup(currentOwner, () => refFn(null));
         }
     } else if (typeof value === 'function') {
         const reactive = value as () => unknown;
@@ -131,82 +122,54 @@ const appendChild = (parent: Node, child: Child): void => {
         const end = document.createComment('');
         parent.appendChild(start);
         parent.appendChild(end);
-        // Each re-render gets its own child scope so effects, on:* listeners,
-        // and ref(null) cleanups registered by the previous subtree are disposed
-        // when the function-child swaps content. The effect cleanup disposes the
-        // sub-scope before each re-run and on final disposal. The store's effect
-        // runner restores activeScope to the effect's creation scope across all
-        // runs, so scope() default-parents correctly without an explicit parent.
-        let scopeInstance: Scope | undefined;
-        let evaluated: Child;
-        const evaluate: ScopeCallback = onDispose => {
-            const prev = currentOnDispose;
-            currentOnDispose = onDispose;
-            try {
-                evaluated = (child as () => Child)();
-            } finally {
-                currentOnDispose = prev;
-            }
-        };
-        const disposeSubtree = (): void => {
-            const owner = scopeInstance;
-            scopeInstance = undefined;
-            owner?.();
-        };
+        let owner: ScopeParent | undefined;
+        const disposeSubtree = (): void => disposeScopeChildren(owner);
         // Fast path: when the function-child resolves to a primitive we keep a
         // single Text node across re-runs and mutate `.data` in place instead
         // of paying for removeChild + createTextNode + insertBefore.
         let textNode: Text | null = null;
         effect(() => {
-            const newScope = scope(evaluate);
-            const value = evaluated;
-            evaluated = undefined;
-            const isPrimitive =
-                value != null && value !== false && value !== true && typeof value !== 'object' && typeof value !== 'function';
-            // Use start.parentNode (not the captured `parent`) so that if the
-            // initial subtree was built inside a DocumentFragment that was later
-            // inserted into the real DOM, updates operate on the live container.
-            const liveParent = rangeParent(start, end);
-
-            // biome-ignore lint/suspicious/noConfusingLabels: expected
-            renderChild: {
-                if (liveParent === null) break renderChild;
+            const previous = currentOwner;
+            owner = currentOwner = activeScope;
+            let keepSubtree = false;
+            try {
+                const value = (child as () => Child)();
+                currentOwner = previous;
+                const isPrimitive =
+                    value != null && value !== false && value !== true && typeof value !== 'object' && typeof value !== 'function';
+                // The fragment may have been inserted into a different container.
+                const liveParent = rangeParent(start, end);
+                if (liveParent === null) {
+                    textNode = null;
+                    return;
+                }
                 if (isPrimitive && textNode !== null) {
                     // Text fast path: reuse existing node, no DOM thrash.
                     const str = '' + value;
                     if (textNode.data !== str) textNode.data = str;
-                    newScope();
                     return;
                 }
-                // Slow path: clear sibling range. The previous scope (if any) was
-                // already torn down by this effect's cleanup before re-run.
+                // The binding already disposed its previous children before this run.
                 removeNodesUntil(liveParent, start.nextSibling, end);
-                if (!isOwnedRange(start, end, liveParent)) break renderChild;
+                if (!isOwnedRange(start, end, liveParent)) {
+                    textNode = null;
+                    return;
+                }
                 if (isPrimitive) {
                     textNode = document.createTextNode('' + (value as Primitive));
                     liveParent.insertBefore(textNode, end);
-                    newScope();
-                    scopeInstance = undefined;
                     return;
                 }
                 textNode = null;
-                scopeInstance = newScope;
-                // Insertion evaluates returned functions, including those in arrays.
-                // Their effects, refs, and listeners belong to this subtree too.
-                newScope(onDispose => {
-                    const prev = currentOnDispose;
-                    currentOnDispose = onDispose;
-                    try {
-                        insertBefore(liveParent, value, end);
-                    } finally {
-                        currentOnDispose = prev;
-                    }
-                });
+                // Returned functions can register more work during insertion.
+                currentOwner = owner;
+                insertBefore(liveParent, value, end);
+                keepSubtree = true;
                 return disposeSubtree;
+            } finally {
+                currentOwner = previous;
+                if (!keepSubtree) disposeSubtree();
             }
-            newScope();
-            textNode = null;
-            scopeInstance = undefined;
         }, 1);
     } else if (Array.isArray(child)) {
         const length = child.length;
@@ -337,11 +300,7 @@ export const html = <T>(fn: () => T): T => {
  * the JSX tree — this ensures reactive bindings are created inside the render scope
  * so they can be torn down on dispose. Returns a dispose function.
  *
- * Reactive bindings inside the tree are scheduled via `@slimlib/store`'s
- * scheduler (default: `queueMicrotask`). The DOM is therefore populated on the
- * next microtask after `render()` returns. To observe the populated DOM
- * synchronously, either drain manually with `flushEffects()` or install a
- * synchronous scheduler via `setScheduler(fn => fn())`.
+ * Bindings populate the DOM eagerly. Later updates use the store scheduler.
  *
  * The returned dispose function tears down reactive bindings and removes the
  * DOM range inserted by this render call.
@@ -350,8 +309,8 @@ export const html = <T>(fn: () => T): T => {
  */
 export const render = (factory: () => Child, container: Element | DocumentFragment): (() => void) => {
     return scope(onDispose => {
-        const prevOnDispose = currentOnDispose;
-        currentOnDispose = onDispose;
+        const previous = currentOwner;
+        currentOwner = activeScope;
         try {
             const root = createElementArray(factory, null, []);
             if (root instanceof DocumentFragment) {
@@ -369,7 +328,7 @@ export const render = (factory: () => Child, container: Element | DocumentFragme
                 onDispose(() => root.parentNode?.removeChild(root));
             }
         } finally {
-            currentOnDispose = prevOnDispose;
+            currentOwner = previous;
         }
     });
 };
@@ -408,9 +367,8 @@ const disposeEntryMap = <T>(map: EntryMap<T>): void => {
  * - `body` must return a single DOM Node (typically a JSX element).
  *
  * The returned DocumentFragment carries two comment anchors; the effect
- * inserts / moves / removes item nodes between them. Per-item sub-scopes are
- * children of the surrounding scope, so they tear down on item removal or
- * when the outer scope is disposed.
+ * inserts / moves / removes item nodes between them. The list effect owns the
+ * per-item scopes, so they tear down on item removal or when the effect stops.
  */
 export const forEach = <T>(
     each: () => readonly T[],
@@ -480,13 +438,9 @@ export const forEach = <T>(
                         }
                         return newEntry.$_indexSignal();
                     };
-                    newEntry.$_dispose = scope(onDispose => {
-                        // Route non-effect cleanups (on:* listeners, ref(null)) into THIS
-                        // sub-scope so they tear down when the item is removed. Without
-                        // this, the renderer's module-level dispose register still points
-                        // at the surrounding scope and listeners outlive the item.
-                        const previousOnDispose = currentOnDispose;
-                        currentOnDispose = onDispose;
+                    newEntry.$_dispose = scope(() => {
+                        const previous = currentOwner;
+                        currentOwner = activeScope;
                         try {
                             const built = body(itemSignal, indexFn);
                             if (DEV && !(built instanceof Node)) {
@@ -494,7 +448,7 @@ export const forEach = <T>(
                             }
                             newEntry.$_node = built as Node;
                         } finally {
-                            currentOnDispose = previousOnDispose;
+                            currentOwner = previous;
                         }
                     });
                     entry = newEntry;

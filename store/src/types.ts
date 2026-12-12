@@ -30,7 +30,7 @@ export type ScopeFunction = ((callback: ScopeCallback) => Scope) & (() => void);
 export type Scope = ScopeFunction & { [key: symbol]: unknown };
 
 /**
- * A non-disposable reference to a parent scope
+ * A reference to a scope or effect owner without a callable API
  */
 export type ScopeParent = { [key: symbol]: unknown };
 

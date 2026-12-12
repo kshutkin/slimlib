@@ -112,6 +112,22 @@ describe('context', () => {
         expect(document.body.textContent).toBe('provided');
     });
 
+    it('clears context provided by an earlier evaluation of the same binding', () => {
+        const Label = createContext();
+        const show = signal(true);
+        const Child = () => createElement('span', null, inject(Label));
+
+        mount(() =>
+            createElement(Provider, { context: Label, value: 'outer' }, () =>
+                createElement('div', null, () => (show() ? Provider({ context: Label, value: 'inner', children: Child }) : Child()))
+            )
+        );
+        expect(document.body.textContent).toBe('inner');
+
+        show.set(false);
+        expect(document.body.textContent).toBe('outer');
+    });
+
     it('restores context for reactive prop reruns', () => {
         const Label = createContext();
         const tick = signal(0);

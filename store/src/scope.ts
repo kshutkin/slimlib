@@ -1,5 +1,4 @@
-import { safeForEach } from './debug';
-import { DisposerNode, drainDisposers, registerDisposer, unlinkDisposer } from './disposer-list';
+import { type DisposerList, drainDisposers, registerOwner, registerScopeCleanup, unlinkDisposer } from './disposer-list';
 import { activeScope, setActiveScope } from './globals';
 import { parentSymbol, skipScopeRemoval, trackSymbol } from './symbols';
 import type { OnDisposeCallback, Scope, ScopeCallback, ScopeParent } from './types';
@@ -8,27 +7,18 @@ import type { OnDisposeCallback, Scope, ScopeCallback, ScopeParent } from './typ
  * Creates a reactive scope for tracking effects
  * Effects created within a scope callback are automatically tracked and disposed together
  */
-export const scope = (callback?: ScopeCallback, parent: Scope | undefined = activeScope): Scope => {
-    const cleanups: Array<() => void> = [];
-
-    /**
-     * Register a cleanup function to run when scope is disposed
-     */
-    const onDispose: OnDisposeCallback = cleanup => {
-        if (run[trackSymbol] !== undefined) cleanups.push(cleanup);
-    };
+export const scope = (callback?: ScopeCallback, parent?: Scope): Scope => {
+    const onDispose: OnDisposeCallback = cleanup => registerScopeCleanup(run, cleanup);
 
     const run = ((cb?: ScopeCallback | symbol) => {
-        const disposers = run[trackSymbol] as DisposerNode | undefined;
+        const disposers = run[trackSymbol] as DisposerList | null | undefined;
         if (!cb || cb === skipScopeRemoval) {
             if (disposers === undefined) return;
 
             // Close registration before draining the list in reverse registration order.
             run[trackSymbol] = undefined;
             registration = unlinkDisposer(registration, cb as symbol | undefined);
-            drainDisposers(disposers);
-            safeForEach(cleanups);
-
+            if (disposers !== null) drainDisposers(disposers);
             return;
         }
 
@@ -46,9 +36,7 @@ export const scope = (callback?: ScopeCallback, parent: Scope | undefined = acti
         return run;
     }) as Scope;
 
-    run[trackSymbol] = new DisposerNode(run);
-    run[parentSymbol] = parent;
-    let registration = registerDisposer(parent, run);
+    let registration = registerOwner(run, parent);
 
     // Run initial callback if provided
     if (callback) {

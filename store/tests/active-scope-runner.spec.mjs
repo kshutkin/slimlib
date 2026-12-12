@@ -1,19 +1,24 @@
 /**
  * Tests for the runner's activeScope save/restore behavior.
  *
- * The effect runner captures `activeScope` at creation time as `effectScope`,
- * and re-applies it around every callback execution (first run + re-runs).
- * This guarantees:
- *   - sub-scopes created inside the callback default-parent to the creation
- *     scope on every run (no orphan grandchildren),
- *   - inner effects created inside the callback register with the creation
- *     scope on every run (consistent dispose chain),
- *   - the behavior is identical for DEFERRED and EAGER.
+ * The effect is the active owner while it runs. Its parent link connects
+ * nested scopes and effects to the owner that was active at creation.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { activeScope, EffectOptions, effect, flushEffects, scope, setActiveScope, signal } from '../src/index.js';
+import {
+    activeScope,
+    disposeScopeChildren,
+    EffectOptions,
+    effect,
+    flushEffects,
+    getParentScope,
+    registerScopeCleanup,
+    scope,
+    setActiveScope,
+    signal,
+} from '../src/index.js';
 
 function flushPromises() {
     return new Promise(resolve => setTimeout(resolve));
@@ -25,17 +30,17 @@ async function flushAll() {
     await flushPromises();
 }
 
-describe('runner restores activeScope to the effect creation scope', () => {
+describe('runner sets activeScope to the executing effect', () => {
     afterEach(() => {
         setActiveScope(undefined);
     });
 
-    it('DEFERRED: first run sees activeScope === creation scope', async () => {
+    it('uses its disposer as the active owner on the first deferred run', async () => {
         const outer = scope();
         setActiveScope(outer);
 
         let observed;
-        effect(() => {
+        const stop = effect(() => {
             observed = activeScope;
         });
 
@@ -45,17 +50,18 @@ describe('runner restores activeScope to the effect creation scope', () => {
         setActiveScope(undefined);
         await flushAll();
 
-        expect(observed).toBe(outer);
+        expect(observed).toBe(stop);
+        expect(getParentScope(observed)).toBe(outer);
         outer();
     });
 
-    it('DEFERRED: re-runs also see activeScope === creation scope', async () => {
+    it('uses the same active owner on deferred reruns', async () => {
         const outer = scope();
         setActiveScope(outer);
 
         const s = signal(0);
         const seen = [];
-        effect(() => {
+        const stop = effect(() => {
             s();
             seen.push(activeScope);
         });
@@ -69,23 +75,23 @@ describe('runner restores activeScope to the effect creation scope', () => {
         s.set(2);
         await flushAll();
 
-        expect(seen).toEqual([outer, outer, outer]);
+        expect(seen).toEqual([stop, stop, stop]);
         outer();
     });
 
-    it('EAGER: first run + re-runs see activeScope === creation scope', async () => {
+    it('uses the same active owner on the initial eager run and reruns', async () => {
         const outer = scope();
         setActiveScope(outer);
 
         const s = signal(0);
         const seen = [];
-        effect(() => {
+        const stop = effect(() => {
             s();
             seen.push(activeScope);
         }, EffectOptions.EAGER);
 
         // First run already happened synchronously.
-        expect(seen).toEqual([outer]);
+        expect(seen).toEqual([stop]);
 
         setActiveScope(undefined);
         s.set(1);
@@ -93,7 +99,7 @@ describe('runner restores activeScope to the effect creation scope', () => {
         s.set(2);
         await flushAll();
 
-        expect(seen).toEqual([outer, outer, outer]);
+        expect(seen).toEqual([stop, stop, stop]);
         outer();
     });
 
@@ -117,37 +123,41 @@ describe('runner restores activeScope to the effect creation scope', () => {
 
         let outerSeen;
         let innerSeen;
+        let innerStop;
         let afterInnerSeen;
 
-        effect(() => {
+        const outerStop = effect(() => {
             outerSeen = activeScope;
-            effect(() => {
+            innerStop = effect(() => {
                 innerSeen = activeScope;
             }, EffectOptions.EAGER);
             // After the inner finishes, the outer's activeScope should be restored.
             afterInnerSeen = activeScope;
         }, EffectOptions.EAGER);
 
-        expect(outerSeen).toBe(outer);
-        expect(innerSeen).toBe(outer);
-        expect(afterInnerSeen).toBe(outer);
+        expect(outerSeen).toBe(outerStop);
+        expect(getParentScope(outerSeen)).toBe(outer);
+        expect(innerSeen).toBe(innerStop);
+        expect(getParentScope(innerSeen)).toBe(outerStop);
+        expect(afterInnerSeen).toBe(outerStop);
+        expect(activeScope).toBe(outer);
         outer();
     });
 });
 
-describe('grandchild effects auto-register with the creation scope', () => {
+describe('effects own their nested effects and scopes', () => {
     afterEach(() => {
         setActiveScope(undefined);
     });
 
-    it('inner effect created during outer effect callback registers with outer creation scope', async () => {
+    it('manually stopping a deferred effect also stops its child effect', async () => {
         const outer = scope();
         setActiveScope(outer);
 
         let innerRuns = 0;
         const s = signal(0);
 
-        effect(() => {
+        const stop = effect(() => {
             effect(() => {
                 s();
                 innerRuns++;
@@ -158,18 +168,15 @@ describe('grandchild effects auto-register with the creation scope', () => {
         await flushAll();
         expect(innerRuns).toBe(1);
 
-        // Dispose the outer scope. The inner effect is reachable from outer
-        // (via the runner's setActiveScope restore), so it should be disposed
-        // even though no explicit cleanup function returned the inner dispose.
-        outer();
+        stop();
 
         s.set(1);
         await flushAll();
-        // Inner effect did not re-run because it was disposed with outer.
         expect(innerRuns).toBe(1);
+        outer();
     });
 
-    it('inner effect created during EAGER outer effect first run also registers with outer scope', async () => {
+    it('disposing a scope cascades through an eager effect to its child effect', async () => {
         const outer = scope();
         setActiveScope(outer);
 
@@ -194,26 +201,99 @@ describe('grandchild effects auto-register with the creation scope', () => {
         expect(innerRuns).toBe(1);
     });
 
-    it('sub-scope created without explicit parent attaches to outer creation scope', async () => {
+    it('keeps mixed children across reruns and disposes them newest first', async () => {
         const outer = scope();
         setActiveScope(outer);
 
-        let innerCleanupCalls = 0;
-        effect(() => {
-            scope(onDispose => {
-                onDispose(() => {
-                    innerCleanupCalls++;
-                });
+        const run = signal(0);
+        const order = [];
+        const stop = effect(() => {
+            const id = run();
+            effect(() => () => order.push(`effect ${id}`), EffectOptions.EAGER);
+            const childScope = scope(onDispose => {
+                onDispose(() => order.push(`scope ${id}`));
             });
-        });
+            expect(getParentScope(childScope)).toBe(activeScope);
+            expect(getParentScope(activeScope)).toBe(outer);
+            return () => order.push(`outer ${id}`);
+        }, EffectOptions.EAGER);
 
         setActiveScope(undefined);
+        run.set(1);
         await flushAll();
-        expect(innerCleanupCalls).toBe(0);
+        expect(order).toEqual(['outer 0']);
 
+        stop();
+        expect(order).toEqual(['outer 0', 'scope 1', 'effect 1', 'scope 0', 'effect 0', 'outer 1']);
         outer();
-        // Outer dispose tears down the effect AND the orphan-prone sub-scope.
-        expect(innerCleanupCalls).toBe(1);
+    });
+
+    it('honors an explicit parent scope and restores the effect owner after nested scope setup', () => {
+        const parent = scope();
+        const explicitCleanup = vi.fn();
+        const implicitCleanup = vi.fn();
+        const stop = effect(() => {
+            scope(onDispose => onDispose(explicitCleanup), parent);
+            scope(onDispose => onDispose(implicitCleanup));
+        }, EffectOptions.EAGER);
+
+        stop();
+        expect(implicitCleanup).toHaveBeenCalledOnce();
+        expect(explicitCleanup).not.toHaveBeenCalled();
+        parent();
+        expect(explicitCleanup).toHaveBeenCalledOnce();
+    });
+});
+
+describe('disposing the current children of a live binding', () => {
+    it('drains children before cleanups and accepts new registrations on the next run', () => {
+        const tick = signal(0);
+        const events = [];
+        const stop = effect(() => {
+            const id = tick();
+            registerScopeCleanup(activeScope, () => events.push(`first ${id}`));
+            scope(onDispose => onDispose(() => events.push(`child ${id}`)));
+            registerScopeCleanup(activeScope, () => events.push(`second ${id}`));
+            return () => disposeScopeChildren(stop);
+        }, EffectOptions.EAGER);
+
+        tick.set(1);
+        flushEffects();
+        expect(events).toEqual(['child 0', 'first 0', 'second 0']);
+        stop();
+        expect(events).toEqual(['child 0', 'first 0', 'second 0', 'child 1', 'first 1', 'second 1']);
+    });
+
+    it('keeps new children registered during teardown for the next disposal', () => {
+        const cleanup = vi.fn();
+        const owner = scope();
+        disposeScopeChildren(undefined);
+        disposeScopeChildren(owner);
+        registerScopeCleanup(owner, () => scope(onDispose => onDispose(cleanup), owner));
+
+        disposeScopeChildren(owner);
+        expect(cleanup).not.toHaveBeenCalled();
+        owner();
+        expect(cleanup).toHaveBeenCalledOnce();
+    });
+
+    it('does not re-enter cleanup or rebuild a subtree if a child stops its owner', () => {
+        const tick = signal(0);
+        const cleanup = vi.fn(() => disposeScopeChildren(stop));
+        const build = vi.fn(() => {
+            tick();
+            scope(onDispose => onDispose(() => stop()));
+            return cleanup;
+        });
+        const stop = effect(build, EffectOptions.EAGER);
+
+        tick.set(1);
+        flushEffects();
+        expect(build).toHaveBeenCalledOnce();
+        expect(cleanup).toHaveBeenCalledOnce();
+        registerScopeCleanup(stop, cleanup);
+        disposeScopeChildren(stop);
+        expect(cleanup).toHaveBeenCalledOnce();
     });
 });
 
@@ -241,9 +321,7 @@ describe('activeScope is restored even when the callback throws', () => {
 
         errSpy.mockRestore();
 
-        // The flush should not leak the throwing effect's effectScope into the
-        // surrounding activeScope. After the flush, activeScope must be what
-        // it was before the flush started: undefined.
+        // After the flush, restore the owner that was active before it started.
         expect(activeScope).toBeUndefined();
 
         outer();
@@ -259,7 +337,7 @@ describe('activeScope is restored even when the callback throws', () => {
         setActiveScope(undefined);
 
         // Microtask boundary: the flush fires. If the runner doesn't restore
-        // activeScope on throw, it dangles at scopeA here.
+        // activeScope on throw, the failed effect remains the active owner.
         const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
         await Promise.resolve();
         flushEffects();

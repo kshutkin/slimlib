@@ -1,6 +1,7 @@
 export { computed } from './computed';
 export { flushEffects, untracked, unwrapValue } from './core';
 export { debugConfig, SUPPRESS_EFFECT_GC_WARNING, WARN_ON_UNTRACKED_EFFECT, WARN_ON_WRITE_IN_COMPUTED } from './debug';
+export { disposeScopeChildren, registerScopeCleanup } from './disposer-list';
 export { EffectOptions, effect } from './effect';
 export { activeScope, setActiveScope, setMaxFlushIterations, setScheduler } from './globals';
 export { getParentScope, scope } from './scope';

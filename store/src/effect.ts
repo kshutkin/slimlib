@@ -1,9 +1,10 @@
 import { batchedAddNew, checkSources, clearSources, createNode, endTracking, scheduleFlush, startTracking, tracked } from './core';
 import { cycleMessage, registerEffect, unregisterEffect, warnIfNoActiveScope } from './debug';
-import { registerDisposer, unlinkDisposer } from './disposer-list';
+import { type DisposerList, drainDisposers, registerOwner, unlinkDisposer } from './disposer-list';
 import { Flag } from './flags';
 import { activeScope, setActiveScope } from './globals';
-import type { EffectDisposer } from './internal-types';
+import { trackSymbol } from './symbols';
+import type { DisposalOwner } from './internal-types';
 import type { EffectCleanup } from './types';
 
 // biome-ignore lint/suspicious/noConstEnum: optimization
@@ -35,10 +36,8 @@ const enum EffectOptionsValues {
  *    contract are identical.
  *
  * Implications worth knowing:
- *  - Both modes run the callback with `activeScope` set to the scope that
- *    was active when `effect()` was called. This holds for the first run
- *    and every subsequent re-run, so sub-scopes and grandchild effects
- *    default-parent to the creation scope consistently.
+ *  - Both modes make the effect the active owner while its callback runs.
+ *    Nested effects and scopes are disposed when that effect stops.
  *  - Choosing `EAGER` does not change re-run semantics; only the first run is
  *    promoted from a microtask to inline execution. The dispose function
  *    and cleanup-return contract are identical between modes.
@@ -76,22 +75,18 @@ let effectCreationCounter = 0;
  */
 // biome-ignore lint/suspicious/noConfusingVoidType: void is semantically correct here - callback may return nothing or a cleanup function
 export const effect = (callback: () => void | EffectCleanup, eager: EffectOptions = EffectOptionsValues.DEFERRED): (() => void) => {
-    let disposed = false;
-
     // Register effect for GC tracking (only in DEV mode)
     const gcToken = registerEffect();
 
     // Warn if effect is created without an active scope (only in DEV mode when enabled)
     warnIfNoActiveScope(activeScope);
 
-    const effectScope = activeScope;
-
     // Define the runner function BEFORE creating the node so that $_fn
     // is a function from the start (Fix #1: avoids hidden class transition
     // from undefined → function on the $_fn field).
     const runner = () => {
         // Skip if effect was disposed (may still be in batched queue from before disposal)
-        if (disposed) {
+        if (dispose[trackSymbol] === undefined) {
             return;
         }
 
@@ -120,15 +115,18 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
         const previousScope = activeScope;
         const prevTracked = tracked;
         const prev = startTracking(node);
-        setActiveScope(effectScope);
+        setActiveScope(dispose);
 
         // ----------------------------------------------------------------
         // PULL PHASE: Execute effect and track dependencies
         // ----------------------------------------------------------------
         try {
-            // Run previous cleanup if it exists (stored in $_value)
-            if (typeof node.$_value === 'function') {
-                (node.$_value as EffectCleanup)();
+            // A child cleanup can stop this effect while the previous subtree drains.
+            const cleanup = node.$_value;
+            if (typeof cleanup === 'function') {
+                node.$_value = undefined;
+                cleanup();
+                if (dispose[trackSymbol] === undefined) return;
             }
             // Run the callback and store new cleanup in $_value
             // (callback will PULL values from signals/state/computed)
@@ -142,15 +140,16 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
     const effectId = ++effectCreationCounter;
     const node = createNode(Flag.DIRTY | Flag.EFFECT, effectId, runner, Object.is);
 
-    const dispose: EffectDisposer = (flag = undefined) => {
+    const dispose = ((flag?: symbol) => {
         // Manual disposal may be followed by scope disposal or cleanup re-entry.
-        if (!disposed) {
+        const children = dispose[trackSymbol] as DisposerList | null | undefined;
+        if (children !== undefined) {
             registration = unlinkDisposer(registration, flag);
-            // Mark as disposed to prevent running if still in batched queue
-            disposed = true;
+            dispose[trackSymbol] = undefined;
             // Unregister from GC tracking (only in DEV mode)
             unregisterEffect(gcToken);
             try {
+                if (children !== null) drainDisposers(children);
                 // Run cleanup if it exists (stored in $_value)
                 if (typeof node.$_value === 'function') {
                     (node.$_value as EffectCleanup)();
@@ -159,9 +158,9 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
                 clearSources(node);
             }
         }
-    };
+    }) as DisposalOwner;
 
-    let registration = registerDisposer(effectScope, dispose);
+    let registration = registerOwner(dispose);
 
     // ----------------------------------------------------------------
     // Initial scheduling (triggers first PULL when flush runs)

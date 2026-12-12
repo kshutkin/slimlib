@@ -199,7 +199,7 @@ When to stick with `DEFERRED`:
 - You want multiple synchronous signal mutations to coalesce into a single first run.
 - You explicitly want the queueMicrotask error-swallowing semantics.
 
-Scope is the same in both modes: the effect's callback always runs with `activeScope` restored to the scope that was active when `effect()` was called — both on the first run and on every re-run. Sub-scopes and grandchild effects created inside the callback default-parent to the creation scope consistently across runs.
+In both modes, the effect becomes `activeScope` while its callback runs. The effect owns nested effects and scopes created during its runs. They survive re-runs and are disposed when the effect stops.
 
 The constants are also available as raw numeric literals (`0`, `1`). Internal slimlib packages pass the literal to keep the `EffectOptions` struct out of their bundle; library consumers should prefer the named constants for readability.
 
@@ -249,7 +249,7 @@ ctx();
 **Parameters:**
 
 - `callback` - Optional function receiving an `onDispose` callback for registering cleanup handlers
-- `parent` - Optional parent scope (defaults to `activeScope`). Pass `undefined` for a detached scope with no parent.
+- `parent` - Optional parent scope. When omitted, the scope belongs to the current `activeScope`, which can also be an effect.
 
 **Returns:** A scope function (`ctx`) that:
 
@@ -275,17 +275,17 @@ const outer = scope(() => {
 outer(); // Disposes both outer AND inner effects
 ```
 
-Create a detached scope (no parent) by passing `undefined`:
+Create a detached scope while there is no active owner. Passing `undefined` as the parent also defaults to the current owner.
 
 ```js
 const detached = scope(() => {
   effect(() => console.log("Detached"));
-}, undefined);
+});
 ```
 
 #### `activeScope`
 
-A live binding export that contains the currently active scope (or `undefined` if none).
+A live binding of type `ScopeParent | undefined`. It points to the current scope or effect and can be passed to `getParentScope()`. To run a callback in a specific scope, keep the callable handle returned by `scope()`.
 
 ```js
 import { activeScope, scope } from "@slimlib/store";
@@ -301,7 +301,7 @@ console.log(activeScope); // undefined
 
 #### `setActiveScope(scope?): void`
 
-Sets or clears the global active scope. Effects created outside of a `scope()` callback will be tracked to the active scope.
+Sets or clears the active owner for nested effects and scopes.
 
 ```js
 import { setActiveScope, scope, effect, state } from "@slimlib/store";
