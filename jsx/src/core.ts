@@ -248,13 +248,13 @@ export const createElementArray = <P extends Props>(type: ElementType<P>, props:
         appendChild(fragment, result);
         return fragment;
     }
-    const isProp = currentNamespace === undefined ? props?.is : undefined;
-    const element =
-        currentNamespace !== undefined
-            ? document.createElementNS(currentNamespace, type)
-            : typeof isProp === 'string'
-              ? document.createElement(type, { is: isProp })
-              : document.createElement(type);
+    let element: Element;
+    if (currentNamespace !== undefined) {
+        element = document.createElementNS(currentNamespace, type);
+    } else {
+        const is = props?.is;
+        element = typeof is === 'string' ? document.createElement(type, { is }) : document.createElement(type);
+    }
     for (const key in props) {
         setProperty(element, key, (props as Record<string, unknown>)[key]);
     }
