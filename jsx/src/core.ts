@@ -427,6 +427,7 @@ export const forEach = <T>(
                     newEntries[i] = existing;
                 } else {
                     const itemSignal = signal(item);
+                    const rowScope = scope();
                     const newEntry: Entry<T> = {
                         $_key: k,
                         $_node: null as unknown as Node,
@@ -434,7 +435,7 @@ export const forEach = <T>(
                         $_index: i,
                         $_itemSignal: itemSignal,
                         $_indexSignal: null,
-                        $_dispose: null as unknown as () => void,
+                        $_dispose: rowScope,
                     };
                     // Lazy index signal: most lists never read `index()`.
                     const indexFn = () => {
@@ -443,19 +444,25 @@ export const forEach = <T>(
                         }
                         return newEntry.$_indexSignal();
                     };
-                    newEntry.$_dispose = scope(() => {
-                        const previous = currentOwner;
-                        currentOwner = activeScope;
-                        try {
-                            const built = body(itemSignal, indexFn);
-                            if (DEV && !(built instanceof Node)) {
-                                throw new Error('forEach: body must return a single Node');
+                    try {
+                        rowScope(() => {
+                            const previous = currentOwner;
+                            currentOwner = rowScope;
+                            try {
+                                const built = body(itemSignal, indexFn);
+                                if (DEV && !(built instanceof Node)) {
+                                    throw new Error('forEach: body must return a single Node');
+                                }
+                                newEntry.$_node = built as Node;
+                            } finally {
+                                currentOwner = previous;
                             }
-                            newEntry.$_node = built as Node;
-                        } finally {
-                            currentOwner = previous;
-                        }
-                    });
+                        });
+                    } catch (error) {
+                        // Failed rows never reach byKey, so reconciliation cannot dispose them.
+                        rowScope();
+                        throw error;
+                    }
                     byKey.set(k, newEntry);
                     newEntries[i] = newEntry;
                 }

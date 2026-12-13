@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { flushEffects, setScheduler, signal } from '@slimlib/store';
+import { effect, flushEffects, setScheduler, signal } from '@slimlib/store';
 
 import { forEach } from '../src/for-each.ts';
 import { createElement, render } from '../src/index.ts';
@@ -233,6 +233,59 @@ describe('forEach — keyed list renderer', () => {
         }
         items.set(['a']);
         expect(removed).toEqual(['b']);
+    });
+
+    it('disposes a partially built row immediately when its body throws on a deferred update', async () => {
+        const items = signal(['a']);
+        const count = signal(0);
+        const error = new Error('row failed');
+        const failed = [];
+        const removed = [];
+        const click = vi.fn();
+        const deferred = vi.fn();
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+        setScheduler(queueMicrotask);
+        try {
+            const dispose = mount(() =>
+                forEach(
+                    items,
+                    id => id,
+                    item => {
+                        if (item() === 'b' && failed.length < 2) {
+                            effect(deferred);
+                            failed.push(createElement('button', { 'on:click': click, ref: recordRemoval(removed, item) }, count));
+                            throw error;
+                        }
+                        return createElement('li', null, () => item() + count());
+                    }
+                )
+            );
+            const [first] = liNodes();
+            for (let attempt = 1; attempt <= 2; ++attempt) {
+                items.set(['a', 'b']);
+                await Promise.resolve();
+                expect(report).toHaveBeenNthCalledWith(attempt, error);
+                expect(removed).toHaveLength(attempt);
+            }
+
+            items.set(['a', 'b']);
+            await Promise.resolve();
+            count.set(1);
+            await Promise.resolve();
+            expect(liNodes()[0]).toBe(first);
+            expect(liNodes().map(node => node.textContent)).toEqual(['a1', 'b1']);
+            for (const button of failed) {
+                button.click();
+                expect(button.textContent).toBe('0');
+            }
+            expect(click).not.toHaveBeenCalled();
+            expect(deferred).not.toHaveBeenCalled();
+            dispose();
+            expect(removed).toEqual(['b', 'b']);
+        } finally {
+            report.mockRestore();
+            setScheduler(fn => fn());
+        }
     });
 
     it('5. value update (same key, new value) updates body bindings; node identity preserved', () => {
