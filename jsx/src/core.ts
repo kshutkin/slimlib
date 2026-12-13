@@ -24,21 +24,20 @@ let currentNamespace: string | undefined;
 // Customized built-ins share a tag name with their native element but can override its setters.
 const setterCache = new WeakMap<object, Map<string, boolean>>();
 
-const hasSetter = (element: Element, key: string): boolean => {
-    const prototype = Object.getPrototypeOf(element);
+const hasSetter = (prototype: object, key: string): boolean => {
     let cache = setterCache.get(prototype);
-    if (cache === undefined) {
-        cache = new Map();
-        setterCache.set(prototype, cache);
-    }
-    const cached = cache.get(key);
+    const cached = cache?.get(key);
     if (cached !== undefined) return cached;
 
     let cursor: object | null = prototype;
-    while (cursor !== null) {
+    while (cursor !== null && cursor !== Object.prototype) {
         const desc = Object.getOwnPropertyDescriptor(cursor, key);
         if (desc !== undefined) {
             const writable = desc.set !== undefined;
+            if (cache === undefined) {
+                cache = new Map();
+                setterCache.set(prototype, cache);
+            }
             cache.set(key, writable);
             return writable;
         }
@@ -58,11 +57,10 @@ const applyAttribute = (element: Element, key: string, value: unknown): void => 
 };
 
 /**
- * Apply a single prop value (static). A colon at index 4 is a cheap gate for
- * the `prop:` / `attr:` namespaces; we then confirm the prefix explicitly so
- * unrelated keys (e.g. `data:foo`) still fall through to the setter cache.
+ * Return the element prototype only for an inferred setter. Explicit
+ * `prop:` and `attr:` keys still need their prefixes stripped on each write.
  */
-const applyProperty = (element: Element, key: string, value: unknown): void => {
+const applyProperty = (element: Element, key: string, value: unknown): object | undefined => {
     if (key[4] === ':') {
         const prefix = key.slice(0, 4);
         const k = key.slice(5);
@@ -75,11 +73,12 @@ const applyProperty = (element: Element, key: string, value: unknown): void => {
             return;
         }
     }
-    if (hasSetter(element, key)) {
+    const prototype = Object.getPrototypeOf(element);
+    if (hasSetter(prototype, key)) {
         (element as unknown as Record<string, unknown>)[key] = value;
-    } else {
-        applyAttribute(element, key, value);
+        return prototype;
     }
+    applyAttribute(element, key, value);
 };
 
 /**
@@ -101,11 +100,18 @@ const setProperty = (element: Element, key: string, value: unknown): void => {
         }
     } else if (typeof value === 'function') {
         const reactive = value as () => unknown;
+        // A custom element upgrade can add a setter or shadow an inherited one.
+        let setterPrototype: object | undefined;
         // effect() auto-registers with the active store scope.
         // EAGER (1): first run must apply the property synchronously during
         // render() so the DOM is fully populated before render() returns.
         effect(() => {
-            applyProperty(element, key, reactive());
+            const next = reactive();
+            if (setterPrototype !== undefined && setterPrototype === Object.getPrototypeOf(element)) {
+                (element as unknown as Record<string, unknown>)[key] = next;
+            } else {
+                setterPrototype = applyProperty(element, key, next);
+            }
         }, 1);
     } else {
         applyProperty(element, key, value);

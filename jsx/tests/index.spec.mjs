@@ -162,6 +162,12 @@ describe('Prop / attribute / property handling', () => {
         expect(document.querySelector('div').getAttribute('data-foo')).toBe('bar');
     });
 
+    it('ignores setters inherited from Object.prototype for plain props', () => {
+        const div = createElement('div', { ['__proto__']: 'plain' });
+        expect(div.getAttribute('__proto__')).toBe('plain');
+        expect(Object.getPrototypeOf(div)).toBe(HTMLDivElement.prototype);
+    });
+
     it('handles boolean attributes via IDL setter (disabled)', () => {
         mount(() => createElement('button', { disabled: true }, 'x'));
         const btn = document.querySelector('button');
@@ -234,7 +240,28 @@ describe('Reactive props', () => {
         expect(div.className).toBe('a');
     });
 
-    it('does not poison cache with null when element is rendered before customElements.define', () => {
+    it('falls back to an attribute when an upgrade shadows an inherited setter', () => {
+        const tag = 'x-readonly-title';
+        const title = signal('initial');
+        mount(() => createElement(tag, { title }));
+        const el = document.querySelector(tag);
+        title.set('before');
+        expect(el.title).toBe('before');
+
+        customElements.define(
+            tag,
+            class extends HTMLElement {
+                get title() {
+                    return 'readonly';
+                }
+            }
+        );
+        title.set('after');
+        expect(el.title).toBe('readonly');
+        expect(el.getAttribute('title')).toBe('after');
+    });
+
+    it('discovers a setter added by a custom element upgrade', () => {
         const tag = 'my-upgrade-el';
         const foo = signal('initial');
         mount(() => createElement(tag, { foo }));

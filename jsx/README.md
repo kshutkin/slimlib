@@ -147,7 +147,7 @@ A no-op component that returns its children. Use with JSX `<>...</>`:
 
 ### Plain props
 
-The renderer walks the element's prototype chain to find the first descriptor for the prop. If it has a setter, the renderer assigns the property directly. Otherwise it sets an attribute. Native elements and customized built-ins can use different setters even when they share a tag name.
+The renderer walks the element's prototype chain up to, but excluding, `Object.prototype`. If the first descriptor for the prop has a setter, the renderer assigns the property directly. Otherwise it sets an attribute. Native elements and customized built-ins can use different setters even when they share a tag name.
 
 ```jsx
 <input value="hi" />        {/* property — types preserved */}
@@ -451,7 +451,7 @@ The factory only affects elements created during the callback; once it returns, 
 - **Scheduler-agnostic commit.** `@slimlib/jsx` never calls `flushEffects()` internally — that would silently force _every_ pending `@slimlib/store` effect (including ones from other packages) to run on the renderer's terms. Instead, the renderer enqueues effects via the store's scheduler and trusts the host to decide commit timing. See [Commit timing](#commit-timing) for the two supported modes.
 - **DocumentFragment only when needed.** When a component returns a single Node, the renderer inserts it directly. Fragment wrapping is reserved for primitives, arrays, and function-children — keeping deep-tree mounts cheap.
 - **Keyed reconciliation lives in a sub-entry.** `@slimlib/jsx/for-each` keeps a map of rows by key and tracks their previous order for cleanup. After skipping matching rows at both ends, it moves the last unmatched row to the front if it belongs there, then walks backward to place the remaining rows. Row construction runs inside `untracked()` to avoid subscribing the list effect to individual rows.
-- **Prototype-setter cache.** A `WeakMap` caches setter decisions by element prototype and prop name. Missing descriptors stay uncached so later updates can discover new setters.
+- **Prototype-setter cache.** The renderer allocates a cache for an element prototype only when it finds a property descriptor. Reactive bindings reuse a setter decision while the element keeps the same prototype. After a custom element upgrades, the next update checks the new prototype. Missing descriptors stay uncached.
 - **Context rides the scope tree.** `Provider` stores values on the active scope keyed by the context symbol, chaining each scope's value table to its parent's via `Object.create` so descendants transparently see ancestor entries; `inject` (and `RootProvider`'s probe) walk the same parent chain. No DOM traversal and no `context-request` events — resolution reuses the scope graph already maintained for effect disposal.
 
 ## License
