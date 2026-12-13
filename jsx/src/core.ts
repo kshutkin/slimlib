@@ -144,8 +144,7 @@ const appendChild = (parent: Node, child: Child): void => {
             try {
                 const value = (child as () => Child)();
                 currentOwner = previous;
-                const isPrimitive =
-                    value != null && value !== false && value !== true && typeof value !== 'object' && typeof value !== 'function';
+                const isPrimitive = typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint';
                 // The fragment may have been inserted into a different container.
                 const liveParent = rangeParent(start, end);
                 if (liveParent === null) {
