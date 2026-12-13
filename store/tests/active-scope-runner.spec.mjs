@@ -19,6 +19,7 @@ import {
     setActiveScope,
     signal,
 } from '../src/index.js';
+import { trackSymbol } from '../src/symbols.js';
 
 function flushPromises() {
     return new Promise(resolve => setTimeout(resolve));
@@ -246,6 +247,54 @@ describe('effects own their nested effects and scopes', () => {
 });
 
 describe('disposing the current children of a live binding', () => {
+    it('stores one cleanup directly and promotes it to an ordered array on the second registration', () => {
+        const owner = scope();
+        const events = [];
+        const first = () => events.push(1);
+        const second = () => events.push(2);
+        registerScopeCleanup(owner, first);
+        expect(owner[trackSymbol].$_cleanups).toBe(first);
+        registerScopeCleanup(owner, second);
+        expect(owner[trackSymbol].$_cleanups).toEqual([first, second]);
+        registerScopeCleanup(owner, () => events.push(3));
+        disposeScopeChildren(owner);
+        owner();
+        expect(events).toEqual([1, 2, 3]);
+    });
+
+    it('releases the drained list and leaves the owner ready for new cleanups', () => {
+        const owner = scope();
+        const cleanup = vi.fn();
+        registerScopeCleanup(owner, cleanup);
+        disposeScopeChildren(owner);
+        expect(owner[trackSymbol]).toBeNull();
+        disposeScopeChildren(owner);
+        expect(cleanup).toHaveBeenCalledOnce();
+        registerScopeCleanup(owner, cleanup);
+        owner();
+        expect(cleanup).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports a throwing single cleanup once and preserves its new registration', () => {
+        const owner = scope();
+        const next = vi.fn();
+        const error = new Error('cleanup failed');
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            registerScopeCleanup(owner, () => {
+                registerScopeCleanup(owner, next);
+                throw error;
+            });
+            disposeScopeChildren(owner);
+            expect(next).not.toHaveBeenCalled();
+            owner();
+            expect(next).toHaveBeenCalledOnce();
+            expect(report).toHaveBeenCalledExactlyOnceWith(error);
+        } finally {
+            report.mockRestore();
+        }
+    });
+
     it('drains children before cleanups and accepts new registrations on the next run', () => {
         const tick = signal(0);
         const events = [];

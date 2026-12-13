@@ -1,7 +1,7 @@
 import { activeScope } from './globals';
 import { parentSymbol, skipScopeRemoval, trackSymbol } from './symbols';
 import type { DisposalOwner, EffectDisposer } from './internal-types';
-import type { ScopeParent } from './types';
+import type { EffectCleanup, ScopeParent } from './types';
 
 class DisposerNode {
     constructor(
@@ -11,14 +11,16 @@ class DisposerNode {
     ) {}
 }
 
-// Only the list head can have callbacks. Children unlink individually, callbacks run together.
-export type DisposerList = DisposerNode & { $_cleanups?: Array<() => void> };
+// Only list heads store callbacks. A single cleanup needs no array.
+export class DisposerList extends DisposerNode {
+    $_cleanups?: EffectCleanup | EffectCleanup[];
+}
 
 const getList = (owner: ScopeParent | undefined): DisposerList | undefined => {
     if (owner == null) return;
     let head = owner[trackSymbol] as DisposerList | null | undefined;
     if (head === null) {
-        head = new DisposerNode(owner as DisposalOwner);
+        head = new DisposerList(owner as DisposalOwner);
         owner[trackSymbol] = head;
     }
     return head;
@@ -41,8 +43,10 @@ export const registerOwner = (owner: DisposalOwner, parent = activeScope): Dispo
 export const registerScopeCleanup = (owner: ScopeParent | undefined, cleanup: () => void): void => {
     const head = getList(owner);
     if (head !== undefined) {
-        head.$_cleanups ??= [];
-        head.$_cleanups.push(cleanup);
+        const current = head.$_cleanups;
+        if (current === undefined) head.$_cleanups = cleanup;
+        else if (typeof current === 'function') head.$_cleanups = [current, cleanup];
+        else current.push(cleanup);
     }
 };
 
@@ -52,11 +56,9 @@ export const disposeScopeChildren = (owner: ScopeParent | undefined): void => {
     const head = owner[trackSymbol] as DisposerList | null | undefined;
     if (head == null) return;
 
-    // Let a disposer stop the owner or register new children without walking
-    // this list again. Reuse the emptied head if the owner is still empty.
+    // Detach before draining so new registrations get their own list.
     owner[trackSymbol] = null;
     drainDisposers(head);
-    if (owner[trackSymbol] === null) owner[trackSymbol] = head;
 };
 
 export const unlinkDisposer = (node: DisposerNode | undefined, flag?: symbol): undefined => {
@@ -77,12 +79,19 @@ export const drainDisposers = (head: DisposerList): void => {
     }
     head.$_next = head.$_previous = head;
     const cleanups = head.$_cleanups;
-    if (cleanups !== undefined) {
+    if (typeof cleanups === 'function') {
+        head.$_cleanups = undefined;
+        try {
+            cleanups();
+        } catch (e) {
+            console.error(e);
+        }
+    } else if (cleanups !== undefined) {
         const len = cleanups.length;
         for (let i = 0; i < len; ++i) {
-            const cleanup = cleanups[i];
+            const cleanup = cleanups[i] as EffectCleanup;
             try {
-                cleanup?.();
+                cleanup();
             } catch (e) {
                 console.error(e);
             }
