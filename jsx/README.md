@@ -295,8 +295,9 @@ depend on attributes or classes. The returned signal updates only when the match
 
 `queryChildren()` reads the initial matches synchronously. `queryChildrenRef()` runs an initial query when the ref receives
 an element, then relies on `MutationObserver` for children appended by JSX after the ref is called and for later DOM
-changes. Passing `null` to the ref disconnects the observer and clears the signal; observers are also disconnected when
-the owning render scope is disposed.
+changes. Switching directly between two roots publishes the new matches without an intermediate empty list. If the
+same elements match in the same order, subscribers receive no update. Passing `null` disconnects the observer and
+clears the signal. Disposing the owning render scope also disconnects the observer.
 
 Property-only state changes are outside `MutationObserver`'s reach. For example, setting `input.checked = true` may affect
 `:checked` without producing an attribute mutation.

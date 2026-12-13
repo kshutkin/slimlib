@@ -152,7 +152,7 @@ describe('queryChildrenRef', () => {
         dispose();
     });
 
-    it('updates when a ref root is replaced', async () => {
+    it('publishes the new root matches without an intermediate empty list', async () => {
         const items = queryChildrenRef('.item');
         const firstRoot = document.createElement('div');
         const secondRoot = document.createElement('div');
@@ -160,10 +160,13 @@ describe('queryChildrenRef', () => {
         secondRoot.innerHTML = '<span class="item">second</span>';
 
         items.ref(firstRoot);
-        expect(items()[0].textContent).toBe('first');
+        const seen = [];
+        const stop = effect(() => {
+            seen.push(items().map(item => item.textContent));
+        });
 
         items.ref(secondRoot);
-        expect(items()[0].textContent).toBe('second');
+        expect(seen).toEqual([['first'], ['second']]);
 
         const stale = document.createElement('span');
         stale.className = 'item';
@@ -171,7 +174,79 @@ describe('queryChildrenRef', () => {
         await mutationTick();
 
         expect(items()).toEqual([secondRoot.firstElementChild]);
+        stop();
         items.ref(null);
+    });
+
+    it('keeps the same matches when the matched nodes move to a new root', async () => {
+        const items = queryChildrenRef('span');
+        const first = document.createElement('div');
+        const second = document.createDocumentFragment();
+        const child = document.createElement('span');
+        first.append(child);
+        items.ref(first);
+        const previous = items();
+
+        second.append(child);
+        items.ref(second);
+        expect(items()).toBe(previous);
+        child.remove();
+        await mutationTick();
+        expect(items()).toEqual([]);
+        items.ref(null);
+    });
+
+    it('observes mutations made by a synchronous subscriber during attachment', async () => {
+        const root = document.createElement('div');
+        root.innerHTML = '<span>first</span>';
+        const items = queryChildrenRef('span');
+        const added = document.createElement('span');
+        const stop = effect(() => {
+            if (items().length === 1) root.append(added);
+        });
+        items.ref(root);
+        await mutationTick();
+        expect(items()).toEqual([root.firstElementChild, added]);
+        stop();
+        items.ref(null);
+    });
+
+    it('stays disconnected when a subscriber disposes the owner during a root switch', async () => {
+        const first = document.createElement('div');
+        const second = document.createElement('div');
+        first.innerHTML = '<span>first</span>';
+        second.innerHTML = '<span>second</span>';
+        let items;
+        const dispose = scope(() => {
+            items = queryChildrenRef('span');
+            items.ref(first);
+        });
+        const stop = effect(() => {
+            if (items()[0] === second.firstElementChild) dispose();
+        });
+        items.ref(second);
+        second.append(document.createElement('span'));
+        await mutationTick();
+        expect(items()).toEqual([]);
+        stop();
+    });
+
+    it('keeps the root chosen by a synchronous subscriber', async () => {
+        const items = queryChildrenRef('span');
+        const first = document.createElement('div');
+        const second = document.createElement('div');
+        first.innerHTML = '<span>first</span>';
+        second.innerHTML = '<span>second</span>';
+        const stop = effect(() => {
+            if (items()[0] === first.firstElementChild) items.ref(second);
+        });
+        items.ref(first);
+        expect(items()).toEqual([second.firstElementChild]);
+        items.ref(null);
+        second.append(document.createElement('span'));
+        await mutationTick();
+        expect(items()).toEqual([]);
+        stop();
     });
 
     it('clears matches on ref null and ignores later old-root mutations', async () => {
@@ -209,6 +284,22 @@ describe('queryChildrenRef', () => {
         expect(items()).toEqual([first]);
 
         items.ref(null);
+    });
+
+    it('clears matches before the owning scope runs its cleanup callbacks', () => {
+        const root = document.createElement('div');
+        root.innerHTML = '<span>first</span>';
+        let atCleanup;
+        const dispose = scope(onDispose => {
+            onDispose(() => {
+                atCleanup = items();
+            });
+            const items = queryChildrenRef('span');
+            items.ref(root);
+            expect(items()).toHaveLength(1);
+        });
+        dispose();
+        expect(atCleanup).toEqual([]);
     });
 
     it('clears matches when the render scope is disposed', async () => {
