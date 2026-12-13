@@ -96,6 +96,15 @@ describe('render lifecycle', () => {
 });
 
 describe('createElement — static rendering', () => {
+    it('creates an HTML element when props are omitted', () => {
+        expect(createElement('div')).toBeInstanceOf(HTMLDivElement);
+    });
+
+    it('accepts undefined props with or without children', () => {
+        expect(createElement('div', undefined)).toBeInstanceOf(HTMLDivElement);
+        expect(createElement('div', undefined, 'hello').textContent).toBe('hello');
+    });
+
     it('creates an element with text child', () => {
         mount(() => createElement('div', null, 'hello'));
         expect(document.body.innerHTML).toBe('<div>hello</div>');

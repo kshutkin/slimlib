@@ -18,6 +18,19 @@ describe('svg() / html() factory wrappers', () => {
         expect(circle.getAttribute('r')).toBe('10');
     });
 
+    it('reads is only once when applying it as an SVG attribute', () => {
+        let reads = 0;
+        const props = {
+            get is() {
+                ++reads;
+                return 'x-circle';
+            },
+        };
+        const circle = svg(() => createElement('circle', props));
+        expect(circle.getAttribute('is')).toBe('x-circle');
+        expect(reads).toBe(1);
+    });
+
     it('creates plain HTML elements outside svg(...)', () => {
         const div = createElement('div', null);
         expect(div.namespaceURI).toBe(HTML_NS);

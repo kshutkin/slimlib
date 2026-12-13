@@ -245,7 +245,7 @@ export const createElementArray = <P extends Props>(type: ElementType<P>, props:
         appendChild(fragment, result);
         return fragment;
     }
-    const isProp = props !== null ? (props as Record<string, unknown>).is : undefined;
+    const isProp = currentNamespace === undefined ? props?.is : undefined;
     const element =
         currentNamespace !== undefined
             ? document.createElementNS(currentNamespace, type)
