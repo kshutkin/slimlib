@@ -358,7 +358,9 @@ type Entry<T> = {
  *   </ul>
  *
  * - `each` is read inside an effect; the list reconciles on every change.
- * - `key` MUST return a stable id per logical row.
+ * - `key` must be unique per row and return the same key for the same item
+ *   (`Object.is`) and index. Unchanged slots skip `key`. Replace the item
+ *   object when changing a field used by `key`.
  * - `body` is called ONCE per item per lifetime; it receives reactive getters
  *   `item()` / `index()` whose values update in place on reorder / value swap.
  *   `index()` lazily allocates its backing signal on first call.
@@ -410,6 +412,12 @@ export const forEach = <T>(
         untracked(() => {
             for (let i = 0; i < length; ++i) {
                 const item = array[i] as T;
+                const prev = previousEntries[i];
+                // A failed update can leave a row's cached index ahead of the committed order.
+                if (prev !== undefined && Object.is(prev.$_item, item) && prev.$_index === i) {
+                    newEntries[i] = prev;
+                    continue;
+                }
                 const k = key(item, i);
                 const existing = byKey.get(k);
                 if (existing !== undefined) {

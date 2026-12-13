@@ -74,6 +74,33 @@ describe('forEach — keyed list renderer', () => {
         expect(liNodes().map(n => n.textContent)).toEqual(['A', 'B']);
     });
 
+    it('skips key lookups only for items that stay in the same slot', () => {
+        const a = { id: 'a', name: 'A' };
+        const b = { id: 'b', name: 'B' };
+        const c = { id: 'c', name: 'C' };
+        const items = signal([a, b]);
+        const key = vi.fn(item => item.id);
+        mount(() => forEach(items, key, item => createElement('li', null, () => item().name)));
+        const [first, second] = liNodes();
+
+        key.mockClear();
+        items.set([a, b, c]);
+        expect(key.mock.calls).toEqual([[c, 2]]);
+
+        const updated = { ...a, name: 'A2' };
+        key.mockClear();
+        items.set([updated, c, b]);
+        expect(key.mock.calls).toEqual([
+            [updated, 0],
+            [c, 1],
+            [b, 2],
+        ]);
+        const rows = liNodes();
+        expect(rows[0]).toBe(first);
+        expect(rows[2]).toBe(second);
+        expect(rows.map(row => row.textContent)).toEqual(['A2', 'C', 'B']);
+    });
+
     it('3. remove middle item', () => {
         const items = signal([
             { id: 'a', name: 'A' },
@@ -210,8 +237,8 @@ describe('forEach — keyed list renderer', () => {
         expect(rows.map(row => row.textContent)).toEqual(['d:0', 'b:1', 'a:2']);
     });
 
-    it('cleans up rows created before a key lookup failed on the next successful update', () => {
-        const items = signal(['a']);
+    it('restores moved indices and cleans up new rows after a key lookup fails', () => {
+        const items = signal(['a', 'b']);
         const error = new Error('invalid key');
         const removed = [];
         mount(() =>
@@ -221,18 +248,19 @@ describe('forEach — keyed list renderer', () => {
                     if (id === 'invalid') throw error;
                     return id;
                 },
-                item => createElement('li', { ref: recordRemoval(removed, item) }, item())
+                (item, index) => createElement('li', { ref: recordRemoval(removed, item) }, () => `${item()}:${index()}`)
             )
         );
         const report = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
-            items.set(['a', 'b', 'invalid']);
+            items.set(['b', 'c', 'invalid']);
             expect(report).toHaveBeenCalledWith(error);
         } finally {
             report.mockRestore();
         }
-        items.set(['a']);
-        expect(removed).toEqual(['b']);
+        items.set(['a', 'b']);
+        expect(removed).toEqual(['c']);
+        expect(liNodes().map(row => row.textContent)).toEqual(['a:0', 'b:1']);
     });
 
     it('disposes a partially built row immediately when its body throws on a deferred update', async () => {

@@ -242,6 +242,7 @@ Signature: `forEach<T>(each: () => readonly T[], key: (item, index) => string | 
 
 - `each` is a thunk read in the renderer's reactive scope; updates to the underlying signal trigger reconciliation.
 - `key` must be unique per row. Identical keys reuse the same DOM node and per-item reactive scope on reorder.
+- `key(item, index)` must return the same key for the same item (compared with `Object.is`) and index. `forEach` can skip the call when both are unchanged, so keep `key` free of side effects. If a key field changes, replace the item with a new object (for example, `{ ...item, id: newId }`). Mutating `item.id` in place can leave the row under its old key.
 - `body` receives reactive accessors for `item` and `index` — both update in place when the same key moves position or its value changes, without rebuilding DOM.
 - Each row gets its own sub-scope, so `on:` listeners, `ref` callbacks, and `effect()` calls inside a row are disposed when the row is removed (or when the parent tree is disposed).
 - Returns a `DocumentFragment` — drop it anywhere JSX accepts a child (including inside a function-child return).
