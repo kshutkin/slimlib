@@ -33,4 +33,27 @@ describe('customized built-in elements (is="...")', () => {
         expect(element).toBeInstanceOf(CounterButton);
         expect(element).toBeInstanceOf(HTMLButtonElement);
     });
+
+    itIf('isolates setter decisions for native and customized inputs in either creation order', () => {
+        const tag = uniqueTag('x-slim-jsx-input');
+        class CustomInput extends HTMLInputElement {
+            set list(value) {
+                this.suggestions = value;
+            }
+            set labels(value) {
+                this.captions = value;
+            }
+        }
+        customElements.define(tag, CustomInput, { extends: 'input' });
+
+        // Both properties are getter-only on native inputs. Prime one on each prototype.
+        const first = createElement('input', { list: 'countries' });
+        const custom = createElement('input', { is: tag, list: ['Italy'], labels: ['Country'] });
+        const last = createElement('input', { labels: 'country-label' });
+
+        expect(first.getAttribute('list')).toBe('countries');
+        expect(custom.suggestions).toEqual(['Italy']);
+        expect(custom.captions).toEqual(['Country']);
+        expect(last.getAttribute('labels')).toBe('country-label');
+    });
 });

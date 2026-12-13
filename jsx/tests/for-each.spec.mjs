@@ -28,6 +28,10 @@ const mount = factory => {
 
 const liNodes = () => Array.from(document.querySelectorAll('li'));
 
+const recordRemoval = (removed, item) => node => {
+    if (node === null) removed.push(item());
+};
+
 describe('forEach — keyed list renderer', () => {
     it('1. initial render with 3 items', () => {
         const items = signal([
@@ -123,6 +127,112 @@ describe('forEach — keyed list renderer', () => {
         expect(nb1).toBe(nb0);
         expect(nc1).toBe(nc0);
         expect(liNodes().map(n => n.textContent)).toEqual(['A', 'C', 'B']);
+    });
+
+    it('moves only the displaced nodes for a distant swap and a right rotation', () => {
+        const items = signal([0, 1, 2, 3, 4, 5, 6]);
+        mount(() =>
+            createElement(
+                'ul',
+                null,
+                forEach(
+                    items,
+                    id => id,
+                    item => createElement('li', null, item)
+                )
+            )
+        );
+        const nodes = liNodes();
+        const insert = vi.spyOn(document.querySelector('ul'), 'insertBefore');
+        const checkOrder = order => {
+            items.set(order);
+            const rows = liNodes();
+            expect(rows).toHaveLength(order.length);
+            for (const [i, id] of order.entries()) expect(rows[i]).toBe(nodes[id]);
+        };
+        try {
+            checkOrder([0, 5, 2, 3, 4, 1, 6]);
+            expect(insert).toHaveBeenCalledTimes(2);
+            insert.mockClear();
+            checkOrder([6, 0, 5, 2, 3, 4, 1]);
+            expect(insert).toHaveBeenCalledTimes(1);
+        } finally {
+            insert.mockRestore();
+        }
+    });
+
+    it('abandons a rotation if building a new row moves the list to another parent', () => {
+        const items = signal(['a', 'b', 'c']);
+        const container = document.createElement('ul');
+        const other = document.createDocumentFragment();
+        const removed = [];
+        const dispose = render(
+            () =>
+                forEach(
+                    items,
+                    id => id,
+                    item => {
+                        if (item() === 'd') other.append(...container.childNodes);
+                        return createElement('li', { ref: recordRemoval(removed, item) }, item());
+                    }
+                ),
+            container
+        );
+        mounted.push(dispose);
+        items.set(['c', 'a', 'b', 'd']);
+        expect(other.textContent).toBe('abc');
+        expect(removed.sort()).toEqual(['a', 'b', 'c', 'd']);
+    });
+
+    it('disposes removed rows in their most recent order and creates fresh rows for returning keys', () => {
+        const items = signal(['a', 'b', 'c', 'd']);
+        const removed = [];
+        mount(() =>
+            forEach(
+                items,
+                id => id,
+                (item, index) => createElement('li', { ref: recordRemoval(removed, item) }, () => `${item()}:${index()}`)
+            )
+        );
+        const [a, b, c, d] = liNodes();
+        items.set(['d', 'c', 'b', 'a']);
+        items.set(['a', 'e', 'c', 'f']);
+        expect(removed).toEqual(['d', 'b']);
+        expect(liNodes()[0]).toBe(a);
+        expect(liNodes()[2]).toBe(c);
+
+        items.set(['d', 'b', 'a']);
+        const rows = liNodes();
+        expect(removed).toEqual(['d', 'b', 'e', 'c', 'f']);
+        expect(rows[0]).not.toBe(d);
+        expect(rows[1]).not.toBe(b);
+        expect(rows[2]).toBe(a);
+        expect(rows.map(row => row.textContent)).toEqual(['d:0', 'b:1', 'a:2']);
+    });
+
+    it('cleans up rows created before a key lookup failed on the next successful update', () => {
+        const items = signal(['a']);
+        const error = new Error('invalid key');
+        const removed = [];
+        mount(() =>
+            forEach(
+                items,
+                id => {
+                    if (id === 'invalid') throw error;
+                    return id;
+                },
+                item => createElement('li', { ref: recordRemoval(removed, item) }, item())
+            )
+        );
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            items.set(['a', 'b', 'invalid']);
+            expect(report).toHaveBeenCalledWith(error);
+        } finally {
+            report.mockRestore();
+        }
+        items.set(['a']);
+        expect(removed).toEqual(['b']);
     });
 
     it('5. value update (same key, new value) updates body bindings; node identity preserved', () => {

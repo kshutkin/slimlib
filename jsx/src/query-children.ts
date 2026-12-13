@@ -41,8 +41,8 @@ export const queryChildren = <T extends Element = Element>(
     selector: string,
     options: QueryChildrenOptions = defaultOptions
 ): Signal<readonly T[]> => {
-    const matches = signal<readonly T[]>([]);
-    let previous = setMatches(matches, [], readMatches<T>(root, selector));
+    let previous = readMatches<T>(root, selector);
+    const matches = signal(previous);
     const observer = new MutationObserver(() => {
         previous = setMatches(matches, previous, readMatches<T>(root, selector));
     });

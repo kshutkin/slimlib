@@ -21,23 +21,28 @@ let currentOwner: ScopeParent | undefined;
  */
 let currentNamespace: string | undefined;
 
-/**
- * Dispatch table keyed by "tagName,propName". `true` = writable DOM property
- * (use `element[key] = value`), `false` = read-only / no descriptor (fall back
- * to `setAttribute`/`removeAttribute`). Resolved lazily on first access.
- */
-const propertiesSetterCache = new Map<string, boolean>();
+// Customized built-ins share a tag name with their native element but can override its setters.
+const setterCache = new WeakMap<object, Map<string, boolean>>();
 
-const resolveProperty = (element: Element, key: string, cacheKey: string): boolean => {
-    let prototype: object | null = Object.getPrototypeOf(element);
-    while (prototype !== null) {
-        const desc = Object.getOwnPropertyDescriptor(prototype, key);
+const hasSetter = (element: Element, key: string): boolean => {
+    const prototype = Object.getPrototypeOf(element);
+    let cache = setterCache.get(prototype);
+    if (cache === undefined) {
+        cache = new Map();
+        setterCache.set(prototype, cache);
+    }
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
+
+    let cursor: object | null = prototype;
+    while (cursor !== null) {
+        const desc = Object.getOwnPropertyDescriptor(cursor, key);
         if (desc !== undefined) {
             const writable = desc.set !== undefined;
-            propertiesSetterCache.set(cacheKey, writable);
+            cache.set(key, writable);
             return writable;
         }
-        prototype = Object.getPrototypeOf(prototype);
+        cursor = Object.getPrototypeOf(cursor);
     }
     // Do not cache "no descriptor anywhere" — element may be a custom element
     // that hasn't been upgraded yet; later upgrades add IDL setters to the proto.
@@ -70,9 +75,7 @@ const applyProperty = (element: Element, key: string, value: unknown): void => {
             return;
         }
     }
-    const cacheKey = `${element.tagName},${key}`;
-    const writable = propertiesSetterCache.get(cacheKey) ?? resolveProperty(element, key, cacheKey);
-    if (writable) {
+    if (hasSetter(element, key)) {
         (element as unknown as Record<string, unknown>)[key] = value;
     } else {
         applyAttribute(element, key, value);
@@ -334,18 +337,13 @@ export const render = (factory: () => Child, container: Element | DocumentFragme
 };
 
 type Entry<T> = {
+    $_key: string | number;
     $_node: Node;
     $_item: T;
     $_index: number;
     $_itemSignal: Signal<T>;
     $_indexSignal: Signal<number> | null;
     $_dispose: () => void;
-};
-
-type EntryMap<T> = Map<string | number, Entry<T>>;
-
-const disposeEntryMap = <T>(map: EntryMap<T>): void => {
-    for (const entry of map.values()) entry.$_dispose();
 };
 
 /**
@@ -381,18 +379,26 @@ export const forEach = <T>(
     fragment.appendChild(start);
     fragment.appendChild(end);
 
-    let previousMap: EntryMap<T> = new Map();
+    const byKey = new Map<string | number, Entry<T>>();
+    let previousEntries: Entry<T>[] = [];
+
+    const reset = (): void => {
+        for (const entry of byKey.values()) entry.$_dispose();
+        byKey.clear();
+        previousEntries = [];
+    };
 
     effect(() => {
         const array = each();
         const length = array.length;
         const parent = rangeParent(start, end);
         if (parent === null) {
-            disposeEntryMap(previousMap);
-            previousMap = new Map();
+            reset();
             return;
         }
-        const newMap: EntryMap<T> = new Map();
+        // A previous key or body callback may have thrown after adding rows
+        // to the map but before committing the new order. Include them in cleanup.
+        if (byKey.size !== previousEntries.length) previousEntries = Array.from(byKey.values());
         const newEntries: Entry<T>[] = new Array(length);
 
         // Reconciliation runs untracked so that signal reads performed by `body`
@@ -405,8 +411,7 @@ export const forEach = <T>(
             for (let i = 0; i < length; ++i) {
                 const item = array[i] as T;
                 const k = key(item, i);
-                const existing = previousMap.get(k);
-                let entry: Entry<T>;
+                const existing = byKey.get(k);
                 if (existing !== undefined) {
                     // Cached fields short-circuit the signal getter calls.
                     if (!Object.is(existing.$_item, item)) {
@@ -419,11 +424,11 @@ export const forEach = <T>(
                             existing.$_indexSignal.set(i);
                         }
                     }
-                    previousMap.delete(k);
-                    entry = existing;
+                    newEntries[i] = existing;
                 } else {
                     const itemSignal = signal(item);
                     const newEntry: Entry<T> = {
+                        $_key: k,
                         $_node: null as unknown as Node,
                         $_item: item,
                         $_index: i,
@@ -451,24 +456,27 @@ export const forEach = <T>(
                             currentOwner = previous;
                         }
                     });
-                    entry = newEntry;
+                    byKey.set(k, newEntry);
+                    newEntries[i] = newEntry;
                 }
-                newMap.set(k, entry);
-                newEntries[i] = entry;
             }
         });
 
         // biome-ignore lint/suspicious/noConfusingLabels: expected
         reconcile: {
-            // Remove entries that vanished from the new list. Pure DOM + scope
-            // disposal, no signal reads — safe to run outside untracked().
-            for (const entry of previousMap.values()) {
-                entry.$_dispose();
-                if (entry.$_node.parentNode === parent) {
-                    parent.removeChild(entry.$_node);
-                }
-                if (!isOwnedRange(start, end, parent)) {
-                    break reconcile;
+            // With unique keys the map is larger than the list only when rows vanished.
+            // Visit them in previous list order. Surviving entries point at their new slot.
+            if (byKey.size !== length) {
+                for (const entry of previousEntries) {
+                    if (newEntries[entry.$_index] === entry) continue;
+                    byKey.delete(entry.$_key);
+                    entry.$_dispose();
+                    if (entry.$_node.parentNode === parent) {
+                        parent.removeChild(entry.$_node);
+                    }
+                    if (!isOwnedRange(start, end, parent)) {
+                        break reconcile;
+                    }
                 }
             }
 
@@ -488,6 +496,12 @@ export const forEach = <T>(
             while (lastUnplaced >= firstUnplaced) {
                 const expected = tailReference.previousSibling;
                 if ((newEntries[lastUnplaced] as Entry<T>).$_node !== expected) {
+                    // Move a trailing row to the front before the reverse walk. Otherwise
+                    // a swap or right rotation can move every intervening row.
+                    if (lastUnplaced > firstUnplaced && expected === (newEntries[firstUnplaced] as Entry<T>).$_node) {
+                        if (!isOwnedRange(start, end, parent)) break reconcile;
+                        parent.insertBefore(expected, headReference);
+                    }
                     break;
                 }
                 tailReference = expected as Node;
@@ -505,14 +519,12 @@ export const forEach = <T>(
                 nextReference = entry.$_node;
             }
             if (isOwnedRange(start, end, parent)) {
-                previousMap = newMap;
+                previousEntries = newEntries;
                 return;
             }
         }
 
-        disposeEntryMap(previousMap);
-        disposeEntryMap(newMap);
-        previousMap = new Map();
+        reset();
     }, 1);
 
     return fragment;
