@@ -393,6 +393,7 @@ export const forEach = <T>(
     effect(() => {
         const array = each();
         const length = array.length;
+        if (length === 0 && byKey.size === 0) return;
         const parent = rangeParent(start, end);
         if (parent === null) {
             reset();
@@ -445,13 +446,8 @@ export const forEach = <T>(
                         $_indexSignal: null,
                         $_dispose: rowScope,
                     };
-                    // Lazy index signal: most lists never read `index()`.
-                    const indexFn = () => {
-                        if (newEntry.$_indexSignal === null) {
-                            newEntry.$_indexSignal = signal(newEntry.$_index);
-                        }
-                        return newEntry.$_indexSignal();
-                    };
+                    // biome-ignore lint/suspicious/noAssignInExpressions: call the lazily initialized signal without reading the field twice.
+                    const indexFn = () => (newEntry.$_indexSignal ??= signal(newEntry.$_index))();
                     try {
                         rowScope(() => {
                             const previous = currentOwner;
@@ -523,15 +519,19 @@ export const forEach = <T>(
                 --lastUnplaced;
             }
             let nextReference: Node = tailReference;
+            // Check on entry and after inserts, which can run custom element callbacks.
+            let checkOwnership = true;
             for (let i = lastUnplaced; i >= firstUnplaced; --i) {
-                const entry = newEntries[i] as Entry<T>;
-                if (!isOwnedRange(start, end, parent) || (nextReference !== end && nextReference.parentNode !== parent)) {
+                if (
+                    checkOwnership &&
+                    (!isOwnedRange(start, end, parent) || (nextReference !== end && nextReference.parentNode !== parent))
+                ) {
                     break reconcile;
                 }
-                if (entry.$_node.nextSibling !== nextReference) {
-                    parent.insertBefore(entry.$_node, nextReference);
-                }
-                nextReference = entry.$_node;
+                const node = (newEntries[i] as Entry<T>).$_node;
+                checkOwnership = node.nextSibling !== nextReference;
+                if (checkOwnership) parent.insertBefore(node, nextReference);
+                nextReference = node;
             }
             if (isOwnedRange(start, end, parent)) {
                 previousEntries = newEntries;

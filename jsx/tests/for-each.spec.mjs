@@ -211,6 +211,69 @@ describe('forEach — keyed list renderer', () => {
         expect(removed.sort()).toEqual(['a', 'b', 'c', 'd']);
     });
 
+    it('restores a rotated row that removes itself on reconnection', () => {
+        const items = signal(['a', 'b', 'c']);
+        const tag = uniqueTag('x-rotated-row');
+        let detach = false;
+        customElements.define(
+            tag,
+            class extends HTMLElement {
+                connectedCallback() {
+                    if (detach) {
+                        detach = false;
+                        this.remove();
+                    }
+                }
+            }
+        );
+        mount(() =>
+            forEach(
+                items,
+                id => id,
+                item => createElement(item() === 'c' ? tag : 'li', null, item())
+            )
+        );
+        const row = document.querySelector(tag);
+        detach = true;
+        items.set(['c', 'a', 'b']);
+        expect(document.body.firstElementChild).toBe(row);
+        expect(liNodes().map(node => node.textContent)).toEqual(['a', 'b']);
+    });
+
+    it('disposes rows when a connecting row moves itself and its predecessor out of the list', () => {
+        const items = signal(['c', 'a']);
+        const other = document.createDocumentFragment();
+        const tag = uniqueTag('x-move-pair');
+        const tick = signal(0);
+        const read = vi.fn(() => tick());
+        const removed = [];
+        customElements.define(
+            tag,
+            class extends HTMLElement {
+                connectedCallback() {
+                    other.append(this.previousSibling, this);
+                }
+            }
+        );
+        mount(() =>
+            forEach(
+                items,
+                id => id,
+                item =>
+                    createElement(item() === 'b' ? tag : 'li', { ref: recordRemoval(removed, item) }, () => {
+                        read();
+                        return item();
+                    })
+            )
+        );
+        items.set(['a', 'b', 'c']);
+        expect(other.textContent).toBe('ab');
+        expect(removed.sort()).toEqual(['a', 'b', 'c']);
+        read.mockClear();
+        tick.set(1);
+        expect(read).not.toHaveBeenCalled();
+    });
+
     it('disposes removed rows in their most recent order and creates fresh rows for returning keys', () => {
         const items = signal(['a', 'b', 'c', 'd']);
         const removed = [];
