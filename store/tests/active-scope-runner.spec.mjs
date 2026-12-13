@@ -262,6 +262,22 @@ describe('disposing the current children of a live binding', () => {
         expect(events).toEqual([1, 2, 3]);
     });
 
+    it('detaches the cleanup array before callbacks register new work', () => {
+        const owner = scope();
+        const events = [];
+        registerScopeCleanup(owner, () => {
+            events.push(head.$_cleanups);
+            registerScopeCleanup(owner, () => events.push('next'));
+        });
+        const head = owner[trackSymbol];
+        registerScopeCleanup(owner, () => events.push('second'));
+
+        disposeScopeChildren(owner);
+        expect(events).toEqual([undefined, 'second']);
+        owner();
+        expect(events).toEqual([undefined, 'second', 'next']);
+    });
+
     it('releases the drained list and leaves the owner ready for new cleanups', () => {
         const owner = scope();
         const cleanup = vi.fn();

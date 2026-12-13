@@ -79,8 +79,8 @@ export const drainDisposers = (head: DisposerList): void => {
     }
     head.$_next = head.$_previous = head;
     const cleanups = head.$_cleanups;
+    head.$_cleanups = undefined;
     if (typeof cleanups === 'function') {
-        head.$_cleanups = undefined;
         try {
             cleanups();
         } catch (e) {
@@ -96,6 +96,5 @@ export const drainDisposers = (head: DisposerList): void => {
                 console.error(e);
             }
         }
-        cleanups.length = 0;
     }
 };
