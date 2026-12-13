@@ -155,6 +155,8 @@ The renderer walks the element's prototype chain up to, but excluding, `Object.p
 <x-custom config={obj} />    {/* property — custom element exposes setter */}
 ```
 
+The renderer assumes that property descriptors on an element’s prototype chain stay stable after the first lookup. If you add, remove, or replace a setter on an existing prototype, use `prop:` or `attr:` to bypass the cached decision. Custom element upgrades still work because the next reactive update checks the element’s new prototype.
+
 ### Explicit `prop:` / `attr:` prefixes
 
 Override the heuristic:
@@ -452,7 +454,7 @@ The factory only affects elements created during the callback; once it returns, 
 - **Scheduler-agnostic commit.** `@slimlib/jsx` never calls `flushEffects()` internally — that would silently force _every_ pending `@slimlib/store` effect (including ones from other packages) to run on the renderer's terms. Instead, the renderer enqueues effects via the store's scheduler and trusts the host to decide commit timing. See [Commit timing](#commit-timing) for the two supported modes.
 - **DocumentFragment only when needed.** When a component returns a single Node, the renderer inserts it directly. Fragment wrapping is reserved for primitives, arrays, and function-children — keeping deep-tree mounts cheap.
 - **Keyed reconciliation lives in a sub-entry.** `@slimlib/jsx/for-each` keeps a map of rows by key and tracks their previous order for cleanup. After skipping matching rows at both ends, it moves the last unmatched row to the front if it belongs there, then walks backward to place the remaining rows. Row construction runs inside `untracked()` to avoid subscribing the list effect to individual rows.
-- **Prototype-setter cache.** The renderer allocates a cache for an element prototype only when it finds a property descriptor. Reactive bindings reuse a setter decision while the element keeps the same prototype. After a custom element upgrades, the next update checks the new prototype. Missing descriptors stay uncached.
+- **Prototype-setter cache.** The renderer caches [plain prop](#plain-props) decisions per element prototype. It caches missing descriptors only while the map has fewer than 32 entries, which limits retention of dynamic attribute names. It always caches decisions for descriptors it finds.
 - **Context rides the scope tree.** `Provider` stores values on the active scope keyed by the context symbol, chaining each scope's value table to its parent's via `Object.create` so descendants transparently see ancestor entries; `inject` (and `RootProvider`'s probe) walk the same parent chain. No DOM traversal and no `context-request` events — resolution reuses the scope graph already maintained for effect disposal.
 
 ## License

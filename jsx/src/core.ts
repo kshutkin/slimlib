@@ -30,22 +30,20 @@ const hasSetter = (prototype: object, key: string): boolean => {
     if (cached !== undefined) return cached;
 
     let cursor: object | null = prototype;
+    let desc: PropertyDescriptor | undefined;
     while (cursor !== null && cursor !== Object.prototype) {
-        const desc = Object.getOwnPropertyDescriptor(cursor, key);
-        if (desc !== undefined) {
-            const writable = desc.set !== undefined;
-            if (cache === undefined) {
-                cache = new Map();
-                setterCache.set(prototype, cache);
-            }
-            cache.set(key, writable);
-            return writable;
-        }
+        desc = Object.getOwnPropertyDescriptor(cursor, key);
+        if (desc !== undefined) break;
         cursor = Object.getPrototypeOf(cursor);
     }
-    // Do not cache "no descriptor anywhere" — element may be a custom element
-    // that hasn't been upgraded yet; later upgrades add IDL setters to the proto.
-    return false;
+    if (cache === undefined) {
+        cache = new Map();
+        setterCache.set(prototype, cache);
+    }
+    const writable = desc?.set !== undefined;
+    // Limit misses so dynamic attribute names can't grow the cache indefinitely.
+    if (desc !== undefined || cache.size < 32) cache.set(key, writable);
+    return writable;
 };
 
 const applyAttribute = (element: Element, key: string, value: unknown): void => {
