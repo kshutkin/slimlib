@@ -110,6 +110,8 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
                 node.$_flags = flags & ~Flag.CHECK;
                 return;
             }
+            // Refreshing a computed can dispose this effect and run its cleanup.
+            if (dispose[trackSymbol] === undefined) return;
         }
 
         const previousScope = activeScope;

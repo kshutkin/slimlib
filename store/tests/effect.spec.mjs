@@ -1400,6 +1400,30 @@ describe('effect with signals', () => {
         expect(subscriber).toHaveBeenCalledTimes(1);
     });
 
+    it.each([false, true])('stops when a computed disposes its consumer during source validation (cleanup: %s)', withCleanup => {
+        const value = signal(0);
+        const cleanup = vi.fn();
+        const derived = computed(() => {
+            const current = value();
+            if (current === 1) dispose();
+            return current;
+        });
+        const subscriber = vi.fn(() => {
+            derived();
+            return withCleanup ? cleanup : undefined;
+        });
+        const dispose = effect(subscriber);
+        flushEffects();
+        expect(subscriber).toHaveBeenCalledOnce();
+
+        value.set(1);
+        flushEffects();
+        value.set(2);
+        flushEffects();
+        expect(subscriber).toHaveBeenCalledOnce();
+        expect(cleanup).toHaveBeenCalledTimes(withCleanup ? 1 : 0);
+    });
+
     it('computed dependency is properly tracked in effect', async () => {
         const a = signal(1);
         const b = signal(2);
