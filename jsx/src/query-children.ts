@@ -83,12 +83,14 @@ export const queryChildrenRef = <T extends Element = Element>(
         publish(next);
     };
 
-    scope(onDispose => {
-        onDispose(() => {
-            disposed = true;
-            clear();
+    if (activeScope !== undefined) {
+        scope(onDispose => {
+            onDispose(() => {
+                disposed = true;
+                clear();
+            });
         });
-    });
+    }
 
     return matches;
 };
