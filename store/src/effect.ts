@@ -152,10 +152,10 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
             unregisterEffect(gcToken);
             try {
                 if (children !== null) drainDisposers(children);
-                // Run cleanup if it exists (stored in $_value)
-                if (typeof node.$_value === 'function') {
-                    (node.$_value as EffectCleanup)();
-                }
+                // A retained disposer must release the final cleanup even if it throws.
+                const cleanup = node.$_value;
+                node.$_value = undefined;
+                if (typeof cleanup === 'function') cleanup();
             } finally {
                 clearSources(node);
             }
