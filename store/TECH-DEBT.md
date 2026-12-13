@@ -166,3 +166,39 @@ Where practical, keep the array in a state object's property and replace that pr
 - Account for structural changes even when old and new element values compare equal. Detect canonical array indices correctly: names such as `"01"` and `"4294967295"` are ordinary properties.
 - Mark all affected dependencies before calling `scheduleFlush()` once, so synchronous scheduling does not observe partially invalidated state. Handle partial mutations on failure, such as truncation blocked by a non-configurable array element.
 - Add regressions for growth, truncation, holes, assigning `undefined`, ordinary numeric-looking properties, and `Object.defineProperty`. Include effects combining index and length dependencies under both default and synchronous schedulers, plus computed source validation.
+
+## Bare signals allocate a separate setter
+
+Deferred.
+
+[Store's signal factory](./src/signal.ts) creates a read closure and a separate `.set` closure that share a context. V8 also allocates a property array for the own `.set` property. All four allocations happen at creation. Dependency metadata is allocated on the first tracked read.
+
+### Measured memory
+
+Heap snapshots compared Store at `0555985` with Alien Signals 3.2.1 on arm64 Node `27.0.0-alpha.0.3.0`. Each snapshot held 1,000 numeric signals without subscribers.
+
+| Allocation | Store | Alien Signals 3.2.1 |
+| --- | ---: | ---: |
+| Callable signal | 56 B read closure | 48 B bound function |
+| Signal state | 56 B shared closure context | 64 B state object |
+| Setter closure | 56 B | 0 B |
+| Property array for `.set` | 40 B | 0 B |
+| **Total** | **208 B** | **112 B** |
+
+Alien Signals uses one bound function for both reads and writes. The callable and its state total 112 B in both implementations. Combining the operations can save the setter allocation, and writing through the callable can also remove the property array. Together those two allocations account for the 96 B gap in this measurement.
+
+### Options and validation
+
+Temporary prototypes measured the following median retained bytes per signal after forced GC. Each run held 100,000 numeric signals without subscribers, with eight fresh Node processes per variant.
+
+| Representation | Before first `.set` access | After first write |
+| --- | ---: | ---: |
+| Current closures | 209 B | 209 B |
+| Class state with bound read and write methods | 185 B | 185 B |
+| One callable with `.set` aliased to it | 161 B | 161 B |
+| Setter created on first access | 113 B | 201 B |
+
+- Class state preserves the current call forms by retaining two bound functions and an own `.set` property. The prototype saved 24 B per signal and took longer to create signals in the allocation benchmark.
+- Aliasing `.set` removes the separate setter closure and keeps the property array. It also makes arguments to the reader trigger writes. Passing the reader to `items.map(s)` would write each item into the signal.
+- A lazy setter preserves `s()` and detached setter calls. It delays creation of the own `.set` property and saves the most on signals whose setter is never accessed. The prototype also took longer to create signals.
+- Before choosing a representation, decide whether to preserve the callable read API, detached setters such as `const write = s.set`, and the own property behavior. Verify explicit `undefined` writes, tracked and untracked reads, and change-and-revert behavior. Measure allocation and retained heap for both bare and subscribed signals alongside the Store benchmark suite.
