@@ -729,32 +729,26 @@ describe('effect', () => {
         expect(effectRuns).toBe(4);
     });
 
-    it('does not call truthy non-function return value as cleanup', async () => {
+    it('stores only functions as cleanup across reruns and disposal', () => {
         const store = state({ count: 0 });
-        let runs = 0;
+        const cleanup = vi.fn();
+        const returns = [{}, cleanup, null, false];
+        const run = vi.fn(() => returns[store.count]);
 
-        // Effect returns a truthy non-function value (an object)
-        // If cleanup?.() was used instead of typeof check, this would throw
-        // "cleanup is not a function" when the effect re-runs
-        // @ts-expect-error
-        effect(() => {
-            store.count;
-            runs++;
-            return { notAFunction: true }; // truthy but not callable
-        });
-
-        await flushAll();
-        expect(runs).toBe(1);
-
-        // This should NOT throw - the typeof check should prevent calling the object
+        const stop = effect(run);
+        flushEffects();
         store.count = 1;
-        await flushAll();
-        expect(runs).toBe(2);
+        flushEffects();
+        expect(cleanup).not.toHaveBeenCalled();
 
-        // Also test with other truthy non-function values
         store.count = 2;
-        await flushAll();
-        expect(runs).toBe(3);
+        flushEffects();
+        expect(cleanup).toHaveBeenCalledOnce();
+        store.count = 3;
+        flushEffects();
+        stop();
+        expect(run).toHaveBeenCalledTimes(4);
+        expect(cleanup).toHaveBeenCalledOnce();
     });
 
     describe('execution order', () => {

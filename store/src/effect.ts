@@ -143,7 +143,7 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
         try {
             // A child cleanup can stop this effect while the previous subtree drains.
             const cleanup = node.$_value;
-            if (typeof cleanup === 'function') {
+            if (cleanup !== undefined) {
                 node.$_value = undefined;
                 cleanup();
                 if ((node.$_flags & Flag.DISPOSED) !== 0) return;
@@ -161,7 +161,7 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
     };
 
     const effectId = ++effectCreationCounter;
-    const node = createNode(Flag.DIRTY | Flag.EFFECT, effectId, runner, Object.is);
+    const node = createNode<EffectCleanup>(Flag.DIRTY | Flag.EFFECT, effectId, runner, Object.is);
 
     const dispose = ((flag?: symbol) => {
         // Manual disposal may be followed by scope disposal or cleanup re-entry.
@@ -178,7 +178,7 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
             // A retained disposer must release the final cleanup even if it throws.
             const cleanup = node.$_value;
             node.$_value = undefined;
-            if (typeof cleanup === 'function') cleanup();
+            if (cleanup !== undefined) cleanup();
         }
     }) as DisposalOwner;
 

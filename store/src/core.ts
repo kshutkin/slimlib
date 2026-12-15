@@ -43,7 +43,12 @@ export class SourceDeps {
 export const EMPTY_DEPS = new SourceDeps(noopGetter);
 
 /** Create a reactive node with identical field layout for computed and effect monomorphism. */
-export const createNode = (flags: number, stamp: number, fn: () => unknown, equals: (a: unknown, b: unknown) => boolean): ReactiveNode => ({
+export const createNode = <T = unknown>(
+    flags: number,
+    stamp: number,
+    fn: () => unknown,
+    equals: (a: unknown, b: unknown) => boolean
+): ReactiveNode<T> => ({
     $_sources: undefined,
     $_sourceCursor: undefined,
     $_deps: EMPTY_DEPS,

@@ -36,20 +36,20 @@ export type SourceLink = {
  *   $_value, $_stamp, $_fn, $_equals
  *
  * Several fields serve different purposes depending on node type:
- *   $_value  — Computed: cached value or thrown error. Effect: cleanup function.
+ *   $_value  — Computed: cached value or thrown error. Effect: cleanup function or undefined.
  *   $_stamp  — Computed: last seen globalVersion (fast-path cache). Effect: creation order (scheduling).
  *   $_fn     — Computed: getter function. Effect: runner function.
  *   $_equals — Computed: equality comparator. Effect: Object.is (unused, for hidden class monomorphism).
  *   $_deps   — Shared empty list until the first live subscription. Effects always keep the empty list.
  *   $_version — Computed: value change counter. Effect: 0 (unused).
  */
-export type ReactiveNode = {
+export type ReactiveNode<T = unknown> = {
     $_sources: SourceLink | undefined;
     $_sourceCursor: SourceLink | undefined;
     $_deps: SourceDeps;
     $_flags: number;
     $_version: number;
-    $_value: unknown;
+    $_value: T | undefined;
     $_stamp: number;
     $_fn: () => unknown;
     $_equals: ((a: unknown, b: unknown) => boolean) | undefined;
