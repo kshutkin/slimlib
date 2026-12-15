@@ -1,5 +1,21 @@
 Changelog
 
+## 2.4.0
+
+### Minor Changes
+
+- 5e29f0c: Share proxy trap methods across state instances to reduce allocation and retained memory. Keep nested proxy identity scoped to each state root and cache method wrappers per proxy.
+
+### Patch Changes
+
+- 5e29f0c: Store a single scope cleanup directly and allocate an array only for multiple callbacks. Release drained cleanup lists so live bindings can return to an empty state.
+- 5e29f0c: Avoid scheduling a disposed effect when its own cleanup or a child's cleanup writes to one of its dependencies.
+- 5e29f0c: Speed up disposal of scopes with multiple cleanups by dropping the list's reference to the callbacks before running them and skipping array truncation.
+- 5e29f0c: Release the final cleanup and its captured values when an effect is disposed, even if the caller keeps the disposer or the cleanup throws.
+- 5e29f0c: Skip eager and deferred effects created under a disposed owner. Child scopes of a disposed parent now start closed and skip their callbacks.
+- 5e29f0c: Prevent an effect from running again or calling its cleanup twice when a computed dependency disposes it during source validation.
+- 5e29f0c: Prevent an effect from subscribing to new dependencies after it stops during its callback. Run any cleanup returned after disposal immediately and exactly once.
+
 ## 2.3.1
 
 ### Patch Changes

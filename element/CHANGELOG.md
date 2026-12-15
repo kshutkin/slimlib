@@ -1,5 +1,29 @@
 # @slimlib/element
 
+## 0.5.1
+
+### Patch Changes
+
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+  - @slimlib/jsx@0.6.0
+  - @slimlib/store@2.4.0
+
 ## 0.5.0
 
 ### Minor Changes

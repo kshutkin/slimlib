@@ -1,5 +1,31 @@
 Changelog
 
+## 0.6.0
+
+### Minor Changes
+
+- 5e29f0c: bump because of too many optimizations
+
+### Patch Changes
+
+- 5e29f0c: Speed up reactive property updates by reusing setter decisions until the element's prototype changes. Avoid empty setter caches and ignore setters on `Object.prototype` when resolving plain props.
+- 5e29f0c: Dispose partially built `forEach` rows immediately when the row body throws, releasing their effects, listeners and refs.
+- 5e29f0c: Simplify text node reuse for reactive children by checking for strings, numbers and bigints directly.
+- 5e29f0c: Fix a crash when JavaScript callers omit props or pass `undefined` to `createElement`. Avoid reading the `is` prop twice when creating SVG elements.
+- 5e29f0c: Reuse keyed rows more efficiently during list updates and reduce DOM moves for swaps and rotations. Cache setter decisions by prototype so customized built-ins and native elements with the same tag name handle props independently. Initialize `queryChildren` directly from its first query.
+- 5e29f0c: Register `queryChildren` cleanup directly on the owner. Reuse the `queryChildrenRef` observer when switching roots and publish new matches without an intermediate empty list. Handle synchronous subscribers that mutate the root, change the ref or dispose its owner.
+- 5e29f0c: Skip key lookups for unchanged `forEach` rows. The key function must return the same key for the same item and index. Replace the item object when changing a field used by the key.
+- 5e29f0c: Speed up `forEach` updates for empty lists, swaps and rotations by skipping redundant DOM checks while preserving cleanup when custom elements move rows.
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+- Updated dependencies [5e29f0c]
+  - @slimlib/store@2.4.0
+
 ## 0.5.2
 
 ### Patch Changes
