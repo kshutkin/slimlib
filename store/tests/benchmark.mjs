@@ -7,8 +7,10 @@
  * Run with: node tests/benchmark.mjs
  *
  * Options:
- *   -n, --runs <number>   Number of times to rerun the entire benchmark (default: 1)
- *   -f, --file <path>     CSV file to save/compare results
+ *   -n, --runs <number>      Number of measured suite runs (default: 1)
+ *   -w, --warmups <number>   Number of full warmup runs to discard (default: 10)
+ *   -f, --file <path>        CSV file to save/compare results
+ *   --self                   Run only Slimlib Store with batched and sync scheduling
  */
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -19,33 +21,32 @@ import { parseArgs } from 'node:util';
 // Framework Adapters
 // ============================================================================
 
-// @angular/core
-import {
-    computed as angularComputed,
-    effect as angularEffect,
-    signal as angularSignal,
-    Injector,
-    untracked,
-    ɵChangeDetectionScheduler,
-    ɵEffectScheduler,
-} from '@angular/core';
-// @vue/reactivity
-import { shallowRef, computed as vueComputed, effect as vueEffect, effectScope as vueEffectScope } from '@vue/reactivity';
-// svelte/internal/client
-import * as svelteInternal from 'svelte/internal/client';
-
 // @slimlib/store
 import {
     setScheduler,
     computed as slimlibComputed,
     effect as slimlibEffect,
-    flushEffects as slimlibFlush,
     signal as slimlibSignal,
     state as slimlibState,
 } from '../dist/index.mjs';
 
-// Use no-op scheduler since we call flush() manually in withBatch/withBuild
-setScheduler(() => {});
+// Settle each batch at the benchmark boundary using the work Store schedules.
+let pendingSlimlibFlush;
+const scheduleSlimlibBatch = flush => {
+    pendingSlimlibFlush = flush;
+};
+const configureSlimlibBatch = () => setScheduler(scheduleSlimlibBatch);
+const runImmediately = fn => fn();
+
+const withSlimlibBatch = fn => {
+    const result = fn();
+    while (pendingSlimlibFlush) {
+        const flush = pendingSlimlibFlush;
+        pendingSlimlibFlush = undefined;
+        flush();
+    }
+    return result;
+};
 
 const slimlibFramework = {
     name: '@slimlib/store',
@@ -58,15 +59,9 @@ const slimlibFramework = {
         return { read: () => c() };
     },
     effect: fn => slimlibEffect(fn),
-    withBatch: fn => {
-        fn();
-        slimlibFlush();
-    },
-    withBuild: fn => {
-        const r = fn();
-        slimlibFlush();
-        return r;
-    },
+    configureScheduler: configureSlimlibBatch,
+    withBatch: withSlimlibBatch,
+    withBuild: withSlimlibBatch,
     cleanup: () => {},
 };
 
@@ -86,311 +81,26 @@ const slimlibFrameworkProxy = {
         return { read: () => c() };
     },
     effect: fn => slimlibEffect(fn),
-    withBatch: fn => {
-        fn();
-        slimlibFlush();
-    },
-    withBuild: fn => {
-        const r = fn();
-        slimlibFlush();
-        return r;
-    },
+    configureScheduler: configureSlimlibBatch,
+    withBatch: withSlimlibBatch,
+    withBuild: withSlimlibBatch,
     cleanup: () => {},
 };
 
-// @preact/signals-core
-import { batch as preactBatch, computed as preactComputed, effect as preactEffect, signal as preactSignal } from '@preact/signals-core';
+const slimlibFrameworks = [slimlibFramework, slimlibFrameworkProxy];
+const slimlibSyncFrameworks = slimlibFrameworks.map(framework => ({
+    ...framework,
+    name: `${framework.name} (sync)`,
+    configureScheduler: () => setScheduler(runImmediately),
+    withBatch: runImmediately,
+    withBuild: runImmediately,
+}));
 
-let preactCleanups = [];
-const preactFramework = {
-    name: '@preact/signals-core',
-    signal: initial => {
-        const s = preactSignal(initial);
-        return {
-            read: () => s.value,
-            write: v => {
-                s.value = v;
-            },
-        };
-    },
-    computed: fn => {
-        const c = preactComputed(fn);
-        return { read: () => c.value };
-    },
-    effect: fn => preactCleanups.push(preactEffect(fn)),
-    withBatch: fn => preactBatch(fn),
-    withBuild: fn => fn(),
-    cleanup: () => {
-        preactCleanups.forEach(c => {
-            c();
-        });
-        preactCleanups = [];
-    },
-};
-
-// alien-signals
-import {
-    computed as alienComputed,
-    effect as alienEffect,
-    effectScope as alienEffectScope,
-    signal as alienSignal,
-    endBatch,
-    startBatch,
-} from 'alien-signals';
-
-let alienScope = null;
-const alienFramework = {
-    name: 'alien-signals',
-    signal: initial => {
-        const s = alienSignal(initial);
-        return { read: () => s(), write: v => s(v) };
-    },
-    computed: fn => {
-        const c = alienComputed(fn);
-        return { read: () => c() };
-    },
-    effect: fn =>
-        alienEffect(() => {
-            fn();
-        }),
-    withBatch: fn => {
-        startBatch();
-        fn();
-        endBatch();
-    },
-    withBuild: fn => {
-        let out;
-        alienScope = alienEffectScope(() => {
-            out = fn();
-        });
-        return out;
-    },
-    cleanup: () => {
-        if (alienScope) {
-            alienScope();
-            alienScope = null;
-        }
-    },
-};
-
-// @reactively/core
-import { Reactive, stabilize } from '@reactively/core';
-
-const reactivelyFramework = {
-    name: '@reactively/core',
-    signal: initial => {
-        const r = new Reactive(initial);
-        return { read: () => r.get(), write: v => r.set(v) };
-    },
-    computed: fn => {
-        const r = new Reactive(fn);
-        return { read: () => r.get() };
-    },
-    effect: fn => new Reactive(fn, true),
-    withBatch: fn => {
-        fn();
-        stabilize();
-    },
-    withBuild: fn => fn(),
-    cleanup: () => {},
-};
-
-// solid-js
-import { createEffect, createMemo, createRoot, createSignal, batch as solidBatch } from 'solid-js/dist/solid.cjs';
-
-let solidDispose = null;
-const solidFramework = {
-    name: 'solid-js',
-    signal: initial => {
-        const [get, set] = createSignal(initial);
-        return { read: () => get(), write: v => set(v) };
-    },
-    computed: fn => {
-        const memo = createMemo(fn);
-        return { read: () => memo() };
-    },
-    effect: fn => createEffect(fn),
-    withBatch: fn => solidBatch(fn),
-    withBuild: fn =>
-        createRoot(dispose => {
-            solidDispose = dispose;
-            return fn();
-        }),
-    cleanup: () => {
-        if (solidDispose) {
-            solidDispose();
-            solidDispose = null;
-        }
-    },
-};
-
-// Vue reactivity
-const vueScheduled = [];
-let vueScope = null;
-const vueFramework = {
-    name: '@vue/reactivity',
-    signal: initial => {
-        const data = shallowRef(initial);
-        return {
-            read: () => data.value,
-            write: v => {
-                data.value = v;
-            },
-        };
-    },
-    computed: fn => {
-        const c = vueComputed(fn);
-        return { read: () => c.value };
-    },
-    effect: fn => {
-        const t = vueEffect(fn, {
-            scheduler: () => {
-                vueScheduled.push(t.effect);
-            },
-        });
-    },
-    withBatch: fn => {
-        fn();
-        while (vueScheduled.length) {
-            vueScheduled.pop().run();
-        }
-    },
-    withBuild: fn => {
-        vueScope = vueEffectScope();
-        return vueScope.run(fn);
-    },
-    cleanup: () => {
-        if (vueScope) {
-            vueScope.stop();
-            vueScope = null;
-        }
-    },
-};
-
-// Angular Signals
-class ArrayEffectScheduler {
-    queue = new Set();
-
-    schedule(handle) {
-        this.queue.add(handle);
-    }
-
-    add(e) {
-        this.queue.add(e);
-    }
-
-    remove(handle) {
-        if (!this.queue.has(handle)) {
-            return;
-        }
-        this.queue.delete(handle);
-    }
-
-    flush() {
-        for (const handle of this.queue) {
-            handle.run();
-        }
-        this.queue.clear();
-    }
+export async function getFrameworks(selfOnly) {
+    if (selfOnly) return [...slimlibFrameworks, ...slimlibSyncFrameworks];
+    const { comparisonFrameworks } = await import('./benchmark-frameworks.mjs');
+    return [...slimlibFrameworks, ...comparisonFrameworks];
 }
-
-const angularScheduler = new ArrayEffectScheduler();
-
-const createAngularInjector = () => ({
-    injector: Injector.create({
-        providers: [
-            { provide: ɵChangeDetectionScheduler, useValue: { notify() {} } },
-            { provide: ɵEffectScheduler, useValue: angularScheduler },
-        ],
-    }),
-});
-
-let angularInjectorObj = createAngularInjector();
-
-const angularFramework = {
-    name: '@angular/core',
-    signal: initial => {
-        const s = angularSignal(initial);
-        return {
-            read: () => s(),
-            write: v => s.set(v),
-        };
-    },
-    computed: fn => {
-        const c = angularComputed(fn);
-        return { read: () => c() };
-    },
-    effect: fn => {
-        angularEffect(fn, angularInjectorObj);
-    },
-    withBatch: fn => {
-        fn();
-        angularScheduler.flush();
-    },
-    withBuild: fn => {
-        let res;
-        angularEffect(() => {
-            res = untracked(fn);
-        }, angularInjectorObj);
-        angularScheduler.flush();
-        return res;
-    },
-    cleanup: () => {
-        angularInjectorObj.injector.destroy();
-        angularInjectorObj = createAngularInjector();
-    },
-};
-
-// Svelte v5
-// NOTE: Uses private, internal APIs from svelte/internal/client
-let svelteCleanup = () => {};
-const svelteFramework = {
-    name: 'svelte v5',
-    signal: initial => {
-        const s = svelteInternal.state(initial);
-        return {
-            read: () => svelteInternal.get(s),
-            write: v => svelteInternal.set(s, v),
-        };
-    },
-    computed: fn => {
-        const c = svelteInternal.derived(fn);
-        return { read: () => svelteInternal.get(c) };
-    },
-    effect: fn => {
-        svelteInternal.render_effect(fn);
-    },
-    withBatch: fn => svelteInternal.flush(fn),
-    withBuild: fn => {
-        let res;
-        svelteCleanup = svelteInternal.effect_root(() => {
-            res = fn();
-        });
-        return res;
-    },
-    cleanup: () => {
-        svelteCleanup();
-        svelteCleanup = () => {};
-    },
-};
-
-// ============================================================================
-// All Frameworks
-// ============================================================================
-
-const frameworks = [
-    slimlibFramework,
-    slimlibFrameworkProxy,
-    preactFramework,
-    alienFramework,
-    reactivelyFramework,
-    solidFramework,
-    vueFramework,
-    angularFramework,
-    svelteFramework,
-];
-
-export { frameworks };
 
 // ============================================================================
 // Helpers
@@ -431,6 +141,7 @@ const results = new Map();
 // Default benchmark runner implementation — can be swapped out by other tools
 // (e.g. a mitata-based runner) via setRunImpl().
 async function defaultRunImpl(framework, name, setup, run, iterations = 1) {
+    framework.configureScheduler?.();
     // Warmup
     let cleanup = setup && framework.withBuild(() => setup(framework));
     for (let i = 0; i < 3; i++) run();
@@ -1316,6 +1027,32 @@ const dynamicGraphConfigs = [
 
 export { benchmarks, dynamicGraph, dynamicGraphConfigs };
 
+async function runSuite(frameworks) {
+    for (const benchmark of benchmarks) {
+        process.stdout.write(`Running ${benchmark.name}...`);
+        for (const framework of frameworks) {
+            try {
+                await benchmark(framework);
+            } catch (e) {
+                console.error(`\n  Error in ${framework.name}: ${e.message}`);
+            }
+        }
+        console.log(' done');
+    }
+
+    for (const [name, ...benchArgs] of dynamicGraphConfigs) {
+        process.stdout.write(`Running ${name}...`);
+        for (const framework of frameworks) {
+            try {
+                await dynamicGraph(framework, name, ...benchArgs);
+            } catch (e) {
+                console.error(`\n  Error in ${framework.name}: ${e.message}`);
+            }
+        }
+        console.log(' done');
+    }
+}
+
 async function main() {
     // Parse command line arguments
     const { values: args } = parseArgs({
@@ -1325,64 +1062,52 @@ async function main() {
                 short: 'n',
                 default: '1',
             },
+            warmups: {
+                type: 'string',
+                short: 'w',
+                default: '10',
+            },
             file: {
                 type: 'string',
                 short: 'f',
             },
+            self: { type: 'boolean' },
         },
         strict: false,
         allowPositionals: true,
     });
 
     const numRuns = Math.max(1, parseInt(args.runs, 10) || 1);
+    const numWarmups = Number(args.warmups);
+    if (!args.warmups.trim() || !Number.isSafeInteger(numWarmups) || numWarmups < 0) {
+        throw new RangeError('Warmup count must be a non-negative safe integer.');
+    }
     const outputFile = args.file;
+    const frameworks = await getFrameworks(args.self);
 
     console.log('='.repeat(70));
     console.log('Multi-Framework Reactivity Benchmark');
     console.log('='.repeat(70));
     console.log('');
     console.log('Frameworks:', frameworks.map(f => f.name).join(', '));
-    console.log('Number of runs:', numRuns);
+    console.log('Number of warmup runs:', numWarmups);
+    console.log('Number of measured runs:', numRuns);
     if (outputFile) {
         console.log('Output file:', outputFile);
     }
     console.log('');
 
-    // Run benchmarks numRuns times
-    for (let run = 0; run < numRuns; run++) {
-        if (numRuns > 1) {
-            console.log(`\n--- Run ${run + 1} of ${numRuns} ---\n`);
-        }
+    for (let run = 1; run <= numWarmups; run++) {
+        console.log(`\n--- Warmup ${run} of ${numWarmups} ---\n`);
+        await runSuite(frameworks);
+    }
+    results.clear();
 
-        for (const benchmark of benchmarks) {
-            process.stdout.write(`Running ${benchmark.name}...`);
-            for (const framework of frameworks) {
-                try {
-                    await benchmark(framework);
-                } catch (e) {
-                    console.error(`\n  Error in ${framework.name}: ${e.message}`);
-                }
-            }
-            // Allow GC to run between benchmarks
-            // await new Promise(r => setImmediate(r));
-            // if (globalThis.gc) gc();
-            console.log(' done');
+    for (let run = 1; run <= numRuns; run++) {
+        if (numRuns > 1 || numWarmups > 0) {
+            console.log(`\n--- Run ${run} of ${numRuns} ---\n`);
         }
-
-        for (const [name, ...benchArgs] of dynamicGraphConfigs) {
-            process.stdout.write(`Running ${name}...`);
-            for (const framework of frameworks) {
-                try {
-                    await dynamicGraph(framework, name, ...benchArgs);
-                } catch (e) {
-                    console.error(`\n  Error in ${framework.name}: ${e.message}`);
-                }
-            }
-            // Allow GC to run between benchmarks
-            // await new Promise(r => setImmediate(r));
-            // if (globalThis.gc) gc();
-            console.log(' done');
-        }
+        await runSuite(frameworks);
     }
 
     const fwNames = frameworks.map(f => f.name);
@@ -1598,5 +1323,8 @@ async function main() {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-    main().catch(console.error);
+    main().catch(error => {
+        console.error(error);
+        process.exitCode = 1;
+    });
 }

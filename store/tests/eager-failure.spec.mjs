@@ -209,7 +209,7 @@ describe('eager effect setup failure', () => {
         expect(callback).toHaveBeenCalledTimes(1);
     });
 
-    it('keeps effects created during failed setup registered with the scope', () => {
+    it('disposes effects created during failed eager setup', () => {
         const value = signal(0);
         const cleanup = vi.fn();
         const failure = new Error('Outer setup failed');
@@ -225,16 +225,13 @@ describe('eager effect setup failure', () => {
             }, EffectOptions.EAGER)
         ).toThrow(failure);
 
+        expect(cleanup).toHaveBeenCalledOnce();
         value.set(1);
         flushEffects();
-        expect(nested).toHaveBeenCalledTimes(2);
-        expect(cleanup).toHaveBeenCalledTimes(1);
+        expect(nested).toHaveBeenCalledOnce();
 
         owner();
-        expect(cleanup).toHaveBeenCalledTimes(2);
-        value.set(2);
-        flushEffects();
-        expect(nested).toHaveBeenCalledTimes(2);
+        expect(cleanup).toHaveBeenCalledOnce();
     });
 
     it('preserves the error when the eager callback disposes its own scope before throwing', () => {

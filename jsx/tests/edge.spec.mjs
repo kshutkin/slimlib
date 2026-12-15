@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { activeScope, EffectOptions, effect, flushEffects, scope, setScheduler, signal } from '@slimlib/store';
 
@@ -35,11 +35,7 @@ describe('function-child transitions', () => {
         expect(events).toEqual([0]);
         expect(text.data).toBe('1');
         expect(root.firstChild.childNodes[1]).toBe(text);
-        expect(owners[0]).not.toBe(owners[1]);
-        const extendDisposedOwner = vi.fn();
-        owners[0](extendDisposedOwner);
-        owners[1](extendDisposedOwner);
-        expect(extendDisposedOwner).not.toHaveBeenCalled();
+        expect(owners[0]).toBe(owners[1]);
 
         count.set(2);
         expect(text.data).toBe('2');
@@ -64,6 +60,51 @@ describe('function-child transitions', () => {
 
         dispose();
         expect(events).toEqual(['sibling', 'subtree']);
+    });
+
+    it('cleans up child effects before refs in registration order', () => {
+        const events = [];
+        const ref = label => node => {
+            if (node === null) events.push(label);
+        };
+        const shown = signal(true);
+        const dispose = render(
+            () =>
+                createElement('div', null, () => {
+                    if (!shown()) return 'hidden';
+                    const first = createElement('span', { ref: ref('first ref') });
+                    effect(() => () => events.push('effect'), EffectOptions.EAGER);
+                    return [first, createElement('span', { ref: ref('second ref') })];
+                }),
+            document.createElement('div')
+        );
+
+        shown.set(false);
+        expect(events).toEqual(['effect', 'first ref', 'second ref']);
+        dispose();
+        expect(events).toEqual(['effect', 'first ref', 'second ref']);
+    });
+
+    it('releases a partially built subtree if a returned factory throws', () => {
+        const events = [];
+        const fail = () => {
+            throw new Error('insertion failed');
+        };
+        const child = () => {
+            effect(() => () => events.push('effect'), EffectOptions.EAGER);
+            return [
+                createElement('span', {
+                    ref: node => {
+                        if (node === null) events.push('ref');
+                    },
+                }),
+                fail,
+            ];
+        };
+
+        expect(() => render(() => createElement('div', null, child), document.createElement('div'))).toThrow('insertion failed');
+        expect(events).toEqual(['effect', 'ref']);
+        expect(activeScope).toBeUndefined();
     });
 
     it('handles primitives, bigint, and falsy values across updates', () => {
@@ -442,16 +483,11 @@ describe('attribute prefix + children-in-props', () => {
         expect(el2.getAttribute('tagName')).toBe('AGAIN');
     });
 
-    // create-element.ts L26: registerCleanup no-op branch when there is no
-    // active onDispose context. createElement called outside of render()
-    // has currentOnDispose === null, so on:/ref cleanup is skipped (no leak
-    // because there's no scope to leak into).
     it('on:/ref outside render() do not register cleanup (no-op)', () => {
         let clicks = 0;
         const onClick = () => {
             clicks++;
         };
-        // No render() wrapper → currentOnDispose === null.
         const el = createElement('button', { 'on:click': onClick });
         el.click();
         expect(clicks).toBe(1);
@@ -487,9 +523,7 @@ describe('attribute prefix + children-in-props', () => {
     });
 });
 
-// Sub-scope per dynamic boundary: a function-child must dispose its previous
-// subtree (effects, on:* listeners, ref(null) callbacks) when it re-runs.
-describe('sub-scope per dynamic boundary', () => {
+describe('function-child subtree cleanup', () => {
     it.each([
         ['directly', factory => factory],
         ['inside nested arrays', factory => [null, [() => factory]]],
@@ -718,11 +752,7 @@ describe('sub-scope per dynamic boundary', () => {
         dispose();
     });
 
-    // Regression: dispose() the whole render while a sub-scope is alive.
-    // The top-level dispose must tear down nested sub-scopes — effects, event
-    // listeners, and ref callbacks — without first having to flip the
-    // conditional. Locks the contract the implementation already satisfies.
-    it('dispose() tears down live sub-scope (effects, listeners, refs)', () => {
+    it('dispose() tears down a live subtree (effects, listeners, refs)', () => {
         const root = document.createElement('div');
         const inner = signal(0);
         let effectRuns = 0;
@@ -782,11 +812,8 @@ describe('sub-scope per dynamic boundary', () => {
     });
 });
 
-// Lock the conditional-render cleanup contract. These cases should already
-// pass on top of the sub-scope wiring from item #2; failures here indicate a
-// real bug in `currentOnDispose` / sub-scope teardown — not a missing feature.
 describe('conditional render cleanup contract', () => {
-    it('swap back to truthy creates a fresh sub-scope (old node detached, new node live)', () => {
+    it('swap back to truthy creates a fresh subtree (old node detached, new node live)', () => {
         const root = document.createElement('div');
         const cond = signal(true);
         let clicks = 0;
@@ -822,14 +849,14 @@ describe('conditional render cleanup contract', () => {
         oldSpan.click();
         expect(clicks).toBe(1);
 
-        // The NEW span has a fresh listener registered in the new sub-scope.
+        // The NEW span has a fresh listener registered in the new subtree.
         newSpan.click();
         expect(clicks).toBe(2);
 
         dispose();
     });
 
-    it('user effect cleanup runs on re-run and on sub-scope dispose', () => {
+    it('user effect cleanup runs on re-run and on subtree disposal', () => {
         const root = document.createElement('div');
         const cond = signal(true);
         const sig = signal(0);
@@ -856,7 +883,7 @@ describe('conditional render cleanup contract', () => {
         flushEffects();
         expect(cleanups).toEqual(['cleaned']);
 
-        // Flip outer cond off: sub-scope tears down, current run's cleanup fires.
+        // Flip outer cond off: subtree tears down, current run's cleanup fires.
         cond.set(false);
         flushEffects();
         expect(cleanups).toEqual(['cleaned', 'cleaned']);

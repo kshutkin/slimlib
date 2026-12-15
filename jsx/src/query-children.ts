@@ -1,4 +1,4 @@
-import { scope, signal } from '@slimlib/store';
+import { activeScope, registerScopeCleanup, scope, signal } from '@slimlib/store';
 
 import type { Signal } from '@slimlib/store';
 
@@ -28,28 +28,22 @@ const sameElements = <T extends Element>(a: readonly T[], b: readonly T[]): bool
 const readMatches = <T extends Element>(root: QueryChildrenRoot, selector: string): readonly T[] =>
     Array.from(root.querySelectorAll<T>(selector));
 
-const setMatches = <T extends Element>(matches: Signal<readonly T[]>, previous: readonly T[], next: readonly T[]): readonly T[] => {
-    if (!sameElements(previous, next)) {
-        matches.set(next);
-        return next;
-    }
-    return previous;
-};
-
 export const queryChildren = <T extends Element = Element>(
     root: QueryChildrenRoot,
     selector: string,
     options: QueryChildrenOptions = defaultOptions
 ): Signal<readonly T[]> => {
-    const matches = signal<readonly T[]>([]);
-    let previous = setMatches(matches, [], readMatches<T>(root, selector));
+    let previous = readMatches<T>(root, selector);
+    const matches = signal(previous);
     const observer = new MutationObserver(() => {
-        previous = setMatches(matches, previous, readMatches<T>(root, selector));
+        const next = readMatches<T>(root, selector);
+        if (!sameElements(previous, next)) {
+            previous = next;
+            matches.set(next);
+        }
     });
     observer.observe(root, options);
-    scope(onDispose => {
-        onDispose(() => observer.disconnect());
-    });
+    registerScopeCleanup(activeScope, () => observer.disconnect());
     return matches;
 };
 
@@ -57,42 +51,46 @@ export const queryChildrenRef = <T extends Element = Element>(
     selector: string,
     options: QueryChildrenOptions = defaultOptions
 ): QueryChildrenSignal<T> => {
-    const matches = signal<readonly T[]>([]) as QueryChildrenSignal<T>;
-    let root: QueryChildrenRoot | null = null;
     let previous: readonly T[] = [];
+    const matches = signal(previous) as QueryChildrenSignal<T>;
+    let root: QueryChildrenRoot | null = null;
     let observer: MutationObserver | null = null;
     let disposed = false;
 
-    const disconnect = (): void => {
-        observer?.disconnect();
-        observer = null;
+    const publish = (next: readonly T[]): void => {
+        if (sameElements(previous, next)) return;
+        // A synchronous subscriber can replace the root or dispose the owner.
+        previous = next;
+        matches.set(next);
     };
 
     const clear = (): void => {
-        disconnect();
+        observer?.disconnect();
+        observer = null;
         root = null;
-        previous = setMatches(matches, previous, []);
+        publish([]);
     };
 
     matches.ref = nextRoot => {
         if (disposed || nextRoot === root) return;
-        clear();
-        if (nextRoot !== null) {
-            root = nextRoot;
-            previous = setMatches(matches, previous, readMatches<T>(nextRoot, selector));
-            observer = new MutationObserver(() => {
-                previous = setMatches(matches, previous, readMatches<T>(nextRoot, selector));
-            });
-            observer.observe(nextRoot, options);
-        }
+        if (nextRoot === null) return clear();
+        const next = readMatches<T>(nextRoot, selector);
+        observer?.disconnect();
+        // disconnect() drops pending records before clear() resets the root.
+        observer ??= new MutationObserver(() => publish(readMatches<T>(root as QueryChildrenRoot, selector)));
+        observer.observe(nextRoot, options);
+        root = nextRoot;
+        publish(next);
     };
 
-    scope(onDispose => {
-        onDispose(() => {
-            disposed = true;
-            clear();
+    if (activeScope !== undefined) {
+        scope(onDispose => {
+            onDispose(() => {
+                disposed = true;
+                clear();
+            });
         });
-    });
+    }
 
     return matches;
 };

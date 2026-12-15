@@ -2,7 +2,7 @@ import { DEV } from 'esm-env';
 
 import { currentComputing } from './core';
 import { Flag } from './flags';
-import type { Scope } from './types';
+import type { ScopeParent } from './types';
 
 /**
  * Debug configuration flag: Warn when writing to signals/state inside a computed
@@ -30,20 +30,6 @@ let debugConfigFlags = 0;
  */
 export const debugConfig = (flags: number): void => {
     debugConfigFlags = flags | 0;
-};
-
-/**
- * Safely call each function in an iterable, logging any errors to console
- */
-export const safeForEach = (fns: Array<(() => void) | undefined>): void => {
-    for (let i = 0, len = fns.length; i < len; ++i) {
-        const fn = fns[i];
-        try {
-            fn?.();
-        } catch (e) {
-            console.error(e);
-        }
-    }
 };
 
 /**
@@ -102,9 +88,9 @@ export const unregisterEffect: (token: object | undefined) => void = DEV
  * Warn if an effect is created without an active scope.
  * Only runs in DEV mode and when WARN_ON_UNTRACKED_EFFECT is enabled.
  */
-export const warnIfNoActiveScope: (activeScope: Scope | undefined) => void = DEV
-    ? (activeScope: Scope | undefined) => {
-          if ((debugConfigFlags & WARN_ON_UNTRACKED_EFFECT) !== 0 && !activeScope) {
+export const warnIfNoActiveScope: (owner: ScopeParent | undefined) => void = DEV
+    ? (owner: ScopeParent | undefined) => {
+          if ((debugConfigFlags & WARN_ON_UNTRACKED_EFFECT) !== 0 && !owner) {
               console.warn(
                   `[@slimlib/store] Effect created without an active scope. Consider using scope() or setActiveScope() to track effects for proper lifecycle management.`
               );

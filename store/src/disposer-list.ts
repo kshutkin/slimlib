@@ -1,7 +1,8 @@
-import { skipScopeRemoval } from './symbols';
-import type { EffectDisposer } from './internal-types';
+import { parentSymbol, skipScopeRemoval, trackSymbol } from './symbols';
+import type { DisposalOwner, EffectDisposer } from './internal-types';
+import type { EffectCleanup, ScopeParent } from './types';
 
-export class DisposerNode {
+class DisposerNode {
     constructor(
         public readonly $_disposer: EffectDisposer,
         public $_next: DisposerNode = this,
@@ -9,12 +10,57 @@ export class DisposerNode {
     ) {}
 }
 
-export const registerDisposer = (head: DisposerNode, disposer: EffectDisposer): DisposerNode => {
+// Only list heads store callbacks. A single cleanup needs no array.
+export class DisposerList extends DisposerNode {
+    $_cleanups?: EffectCleanup | EffectCleanup[];
+}
+
+export const getList = (owner: ScopeParent): DisposerList | undefined => {
+    let head = owner[trackSymbol] as DisposerList | null | undefined;
+    if (head === null) {
+        head = new DisposerList(owner as DisposalOwner);
+        owner[trackSymbol] = head;
+    }
+    return head;
+};
+
+export const initOwner = (
+    owner: DisposalOwner,
+    parent: ScopeParent | undefined,
+    head: DisposerList | undefined
+): DisposerNode | undefined => {
+    // null is an empty live owner. undefined closes registration permanently.
+    owner[trackSymbol] = null;
+    owner[parentSymbol] = parent;
+    if (head === undefined) return;
     const previous = head.$_previous;
-    const node = new DisposerNode(disposer, head, previous);
+    const node = new DisposerNode(owner, head, previous);
     previous.$_next = node;
     head.$_previous = node;
     return node;
+};
+
+/** @internal Register a cleanup after child disposal, in registration order. */
+export const registerScopeCleanup = (owner: ScopeParent | undefined, cleanup: () => void): void => {
+    if (owner == null) return;
+    const head = getList(owner);
+    if (head !== undefined) {
+        const current = head.$_cleanups;
+        if (current === undefined) head.$_cleanups = cleanup;
+        else if (typeof current === 'function') head.$_cleanups = [current, cleanup];
+        else current.push(cleanup);
+    }
+};
+
+/** @internal Dispose a binding's current children while keeping the binding alive. */
+export const disposeScopeChildren = (owner: ScopeParent | undefined): void => {
+    if (owner === undefined) return;
+    const head = owner[trackSymbol] as DisposerList | null | undefined;
+    if (head == null) return;
+
+    // Detach before draining so new registrations get their own list.
+    owner[trackSymbol] = null;
+    drainDisposers(head);
 };
 
 export const unlinkDisposer = (node: DisposerNode | undefined, flag?: symbol): undefined => {
@@ -24,7 +70,7 @@ export const unlinkDisposer = (node: DisposerNode | undefined, flag?: symbol): u
     }
 };
 
-export const drainDisposers = (head: DisposerNode): void => {
+export const drainDisposers = (head: DisposerList): void => {
     // Read the previous link after cleanup, which can manually unlink a sibling.
     for (let node = head.$_previous; node !== head; node = node.$_previous) {
         try {
@@ -34,4 +80,23 @@ export const drainDisposers = (head: DisposerNode): void => {
         }
     }
     head.$_next = head.$_previous = head;
+    const cleanups = head.$_cleanups;
+    head.$_cleanups = undefined;
+    if (typeof cleanups === 'function') {
+        try {
+            cleanups();
+        } catch (e) {
+            console.error(e);
+        }
+    } else if (cleanups !== undefined) {
+        const len = cleanups.length;
+        for (let i = 0; i < len; ++i) {
+            const cleanup = cleanups[i] as EffectCleanup;
+            try {
+                cleanup();
+            } catch (e) {
+                console.error(e);
+            }
+        }
+    }
 };

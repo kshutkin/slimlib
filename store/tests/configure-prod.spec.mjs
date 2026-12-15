@@ -14,6 +14,7 @@ import {
     SUPPRESS_EFFECT_GC_WARNING,
     scope,
     setActiveScope,
+    setMaxFlushIterations,
     state,
     WARN_ON_UNTRACKED_EFFECT,
     WARN_ON_WRITE_IN_COMPUTED,
@@ -70,6 +71,14 @@ describe('production mode (DEV = false)', () => {
         setActiveScope(undefined);
         consoleWarnSpy.mockRestore();
         debugConfig(0);
+    });
+
+    it('skips validation of the flush limit', () => {
+        try {
+            expect(() => setMaxFlushIterations(0)).not.toThrow();
+        } finally {
+            setMaxFlushIterations(100);
+        }
     });
 
     describe('WARN_ON_WRITE_IN_COMPUTED', () => {

@@ -114,7 +114,7 @@ flushEffects(); // commit both
 Internally, `@slimlib/jsx` calls `effect(fn, EffectOptions.EAGER)` for the bindings it sets up. This has three consequences worth knowing:
 
 - **First-run errors propagate to `render()`.** A function-child that throws, or a `forEach` body that returns a non-Node, will throw synchronously from `render()` — you get a real stack trace at the call site and can wrap in `try/catch`. With the default `DEFERRED` mode those errors would be swallowed and logged by the scheduler's flush loop.
-- **`activeScope` is the render scope during initial wiring.** Function-child effects and per-item `forEach` scopes are parented correctly without any internal `activeScope` capture.
+- **Bindings inherit the render context.** An effect becomes the active owner during its callback, and JSX context lookup follows its parent link back toward the render scope.
 - **No microtask gap.** Calls that observe the DOM right after `render()` (e.g. `connectedCallback`, integration tests, snapshot serializers) see the final tree without needing `flushEffects()` or `await Promise.resolve()`.
 
 User-land `effect()` calls inside your components remain deferred by default — only the renderer's internal wiring is eager.
@@ -147,13 +147,15 @@ A no-op component that returns its children. Use with JSX `<>...</>`:
 
 ### Plain props
 
-The renderer uses a **prototype-setter heuristic**: walks the element's prototype chain for a setter on the key. If found → property assignment (`el.value = ...`). Otherwise → `setAttribute`. When a descriptor is found, the decision is cached per `(tagName, propName)` pair.
+The renderer walks the element's prototype chain up to, but excluding, `Object.prototype`. If the first descriptor for the prop has a setter, the renderer assigns the property directly. Otherwise it sets an attribute. Native elements and customized built-ins can use different setters even when they share a tag name.
 
 ```jsx
 <input value="hi" />        {/* property — types preserved */}
 <div data-id="42" />         {/* attribute — no setter on Element.prototype */}
 <x-custom config={obj} />    {/* property — custom element exposes setter */}
 ```
+
+The renderer assumes that property descriptors on an element’s prototype chain stay stable after the first lookup. If you add, remove, or replace a setter on an existing prototype, use `prop:` or `attr:` to bypass the cached decision. Custom element upgrades still work because the next reactive update checks the element’s new prototype.
 
 ### Explicit `prop:` / `attr:` prefixes
 
@@ -163,8 +165,6 @@ Override the heuristic:
 <input attr:value="initial" />   {/* force HTML attribute */}
 <my-el prop:state={obj} />        {/* force JS property */}
 ```
-
-For customized built-ins with different setter availability from their native element, use explicit prefixes; see the [cache limitation and workaround](./TECH-DEBT.md#property-setter-cache-shared-across-element-classes).
 
 ### Events: `on:event`
 
@@ -244,11 +244,12 @@ Signature: `forEach<T>(each: () => readonly T[], key: (item, index) => string | 
 
 - `each` is a thunk read in the renderer's reactive scope; updates to the underlying signal trigger reconciliation.
 - `key` must be unique per row. Identical keys reuse the same DOM node and per-item reactive scope on reorder.
+- `key(item, index)` must return the same key for the same item (compared with `Object.is`) and index. `forEach` can skip the call when both are unchanged, so keep `key` free of side effects. If a key field changes, replace the item with a new object (for example, `{ ...item, id: newId }`). Mutating `item.id` in place can leave the row under its old key.
 - `body` receives reactive accessors for `item` and `index` — both update in place when the same key moves position or its value changes, without rebuilding DOM.
 - Each row gets its own sub-scope, so `on:` listeners, `ref` callbacks, and `effect()` calls inside a row are disposed when the row is removed (or when the parent tree is disposed).
 - Returns a `DocumentFragment` — drop it anywhere JSX accepts a child (including inside a function-child return).
 
-Bundle cost: **610 B gzip** (sub-entry, separate from core).
+With `createElement`, `Fragment`, `render` and Store's `signal` already bundled, `forEach` adds about **0.5 KiB gzip** using Rollup and Terser.
 
 ## Querying children: `queryChildren`
 
@@ -296,8 +297,9 @@ depend on attributes or classes. The returned signal updates only when the match
 
 `queryChildren()` reads the initial matches synchronously. `queryChildrenRef()` runs an initial query when the ref receives
 an element, then relies on `MutationObserver` for children appended by JSX after the ref is called and for later DOM
-changes. Passing `null` to the ref disconnects the observer and clears the signal; observers are also disconnected when
-the owning render scope is disposed.
+changes. Switching directly between two roots publishes the new matches without an intermediate empty list. If the
+same elements match in the same order, subscribers receive no update. Passing `null` disconnects the observer and
+clears the signal. Disposing the owning render scope also disconnects the observer.
 
 Property-only state changes are outside `MutationObserver`'s reach. For example, setting `input.checked = true` may affect
 `:checked` without producing an attribute mutation.
@@ -448,11 +450,11 @@ The factory only affects elements created during the callback; once it returns, 
 
 ## Design Notes
 
-- **One scope per `render()` call, with sub-scopes per dynamic boundary.** Components do NOT create their own scopes. Every function-child boundary (`{() => ...}`) and every `forEach` row gets a sub-scope that is disposed and replaced on re-run, so `on:` listeners, `ref` callbacks, and inner `effect()` calls don't leak when conditionals flip or list rows are removed.
+- **Each `render()` creates a scope.** Function children reuse their binding effect and release the previous subtree’s effects, listeners, and refs before rebuilding it. Each keyed `forEach` row keeps its own scope until the row is removed or the list is disposed.
 - **Scheduler-agnostic commit.** `@slimlib/jsx` never calls `flushEffects()` internally — that would silently force _every_ pending `@slimlib/store` effect (including ones from other packages) to run on the renderer's terms. Instead, the renderer enqueues effects via the store's scheduler and trusts the host to decide commit timing. See [Commit timing](#commit-timing) for the two supported modes.
 - **DocumentFragment only when needed.** When a component returns a single Node, the renderer inserts it directly. Fragment wrapping is reserved for primitives, arrays, and function-children — keeping deep-tree mounts cheap.
-- **Keyed reconciliation lives in a sub-entry.** `forEach` is opt-in via `@slimlib/jsx/for-each` so apps that don't need keyed lists don't pay for the diff algorithm. A reverse-walk reorder using `nextSibling` checks avoids the LIS step; reconcile is wrapped in `untracked()` to prevent the outer effect from re-subscribing on item writes.
-- **Prototype-setter cache.** Each `(tagName, propName)` pair walks the prototype chain until a descriptor is found; that decision is cached for the lifetime of the program. Missing descriptors are not cached, allowing later custom-element upgrades to add setters. The cache is shared across element classes with the same tag name; see the [customized built-in limitation](./TECH-DEBT.md#property-setter-cache-shared-across-element-classes).
+- **Keyed reconciliation lives in a sub-entry.** `@slimlib/jsx/for-each` keeps a map of rows by key and tracks their previous order for cleanup. After skipping matching rows at both ends, it moves the last unmatched row to the front if it belongs there, then walks backward to place the remaining rows. Row construction runs inside `untracked()` to avoid subscribing the list effect to individual rows.
+- **Prototype-setter cache.** The renderer caches [plain prop](#plain-props) decisions per element prototype. It caches missing descriptors only while the map has fewer than 32 entries, which limits retention of dynamic attribute names. It always caches decisions for descriptors it finds.
 - **Context rides the scope tree.** `Provider` stores values on the active scope keyed by the context symbol, chaining each scope's value table to its parent's via `Object.create` so descendants transparently see ancestor entries; `inject` (and `RootProvider`'s probe) walk the same parent chain. No DOM traversal and no `context-request` events — resolution reuses the scope graph already maintained for effect disposal.
 
 ## License

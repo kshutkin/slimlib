@@ -112,6 +112,74 @@ describe('garbage collection', () => {
         expect(observed).toEqual([0, 1, 2]);
     });
 
+    it.each([
+        EffectOptions.DEFERRED,
+        EffectOptions.EAGER,
+    ])('releases setup under a disposed owner even when the disposer stays reachable (mode: %i)', async mode => {
+        testScope();
+        const { dispose, ref } = (() => {
+            const callback = () => {};
+            return { dispose: effect(callback, mode), ref: new WeakRef(callback) };
+        })();
+        for (let i = 0; i < 10; i++) {
+            await flushPromises();
+            forceGC();
+            if (ref.deref() === undefined) break;
+        }
+        expect(ref.deref()).toBeUndefined();
+        dispose();
+    });
+
+    it.each([
+        EffectOptions.DEFERRED,
+        EffectOptions.EAGER,
+    ])('releases an effect that reads a live signal after stopping (mode: %i)', async mode => {
+        const value = signal(0);
+        const ref = (() => {
+            const callback = () => {
+                testScope();
+                value();
+            };
+            effect(callback, mode);
+            flushEffects();
+            return new WeakRef(callback);
+        })();
+        for (let i = 0; i < 10; i++) {
+            await flushPromises();
+            forceGC();
+            if (ref.deref() === undefined) break;
+        }
+        expect(ref.deref()).toBeUndefined();
+        expect(value()).toBe(0);
+    });
+
+    it.each([false, true])('releases the final cleanup while its disposer stays reachable (throws: %s)', async throws => {
+        const failure = new Error('Final cleanup failed');
+        let calls = 0;
+        let ref;
+        const dispose = effect(() => {
+            const payload = { count: 1 };
+            ref = new WeakRef(payload);
+            return () => {
+                calls += payload.count;
+                if (throws) throw failure;
+            };
+        }, EffectOptions.EAGER);
+
+        if (throws) expect(dispose).toThrow(failure);
+        else dispose();
+
+        for (let i = 0; i < 10; i++) {
+            await flushPromises();
+            forceGC();
+            if (ref.deref() === undefined) break;
+        }
+
+        expect(ref.deref()).toBeUndefined();
+        dispose();
+        expect(calls).toBe(1);
+    });
+
     it('unreferenced computed is garbage collected', async () => {
         const store = state({ count: 0 });
 

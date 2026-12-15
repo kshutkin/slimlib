@@ -2,22 +2,27 @@
  * Internal types used for implementation - not part of public API
  */
 
+import type { SourceDeps } from './core';
 import type { skipScopeRemoval } from './symbols';
+import type { ScopeParent } from './types';
 
 export type EffectDisposer = (flag?: typeof skipScopeRemoval) => void;
+export type DisposalOwner = EffectDisposer & ScopeParent;
 
-/**
- * Source entry for dependencies (unified for monomorphism).
- * Properties are initialized for both types to ensure consistent hidden class.
- */
-export type SourceEntry = {
-    // Stable source identity: the dependents set for a direct source, or the computed node.
-    $_source: Set<ReactiveNode> | ReactiveNode;
-    $_node: ReactiveNode | undefined;
+/** An ordered observation that can also be the source's live subscriber link. */
+export type SourceLink = {
+    // Stable source identity: the source metadata for a direct source, or the computed node.
+    // Only the direct source metadata has a getter field.
+    $_source: SourceDeps | (ReactiveNode & { $_getter?: never });
+    $_consumer: ReactiveNode;
     $_version: number;
-    $_getter: undefined | (() => unknown);
     // Direct source: observed value. Computed source: unused (undefined).
     $_storedValue: unknown;
+    $_nextDep: SourceLink | undefined;
+    $_prevSub: SourceLink | undefined;
+    $_nextSub: SourceLink | undefined;
+    // Whether this observation is linked into its source’s subscriber list.
+    $_subscribed: boolean;
 };
 
 /**
@@ -27,24 +32,24 @@ export type SourceEntry = {
  * Both computed and effect nodes are plain objects and MUST initialize ALL
  * of these properties in the same order to ensure V8 hidden class monomorphism.
  * Property initialization order:
- *   $_sources, $_deps, $_flags, $_skipped, $_version,
+ *   $_sources, $_sourceCursor, $_deps, $_flags, $_version,
  *   $_value, $_stamp, $_fn, $_equals
  *
  * Several fields serve different purposes depending on node type:
- *   $_value  — Computed: cached value or thrown error. Effect: cleanup function.
+ *   $_value  — Computed: cached value or thrown error. Effect: cleanup function or undefined.
  *   $_stamp  — Computed: last seen globalVersion (fast-path cache). Effect: creation order (scheduling).
  *   $_fn     — Computed: getter function. Effect: runner function.
  *   $_equals — Computed: equality comparator. Effect: Object.is (unused, for hidden class monomorphism).
- *   $_deps   — Shared empty set until the first live subscription. Effects always keep the empty set.
+ *   $_deps   — Shared empty list until the first live subscription. Effects always keep the empty list.
  *   $_version — Computed: value change counter. Effect: 0 (unused).
  */
-export type ReactiveNode = {
-    $_sources: SourceEntry[];
-    $_deps: Set<ReactiveNode>;
+export type ReactiveNode<T = unknown> = {
+    $_sources: SourceLink | undefined;
+    $_sourceCursor: SourceLink | undefined;
+    $_deps: SourceDeps;
     $_flags: number;
-    $_skipped: number;
     $_version: number;
-    $_value: unknown;
+    $_value: T | undefined;
     $_stamp: number;
     $_fn: () => unknown;
     $_equals: ((a: unknown, b: unknown) => boolean) | undefined;

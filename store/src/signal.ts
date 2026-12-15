@@ -1,6 +1,5 @@
-import { currentComputing, DepsSet, markDependents, tracked, trackStateDependency } from './core';
+import { currentComputing, markDependents, SourceDeps, tracked, trackStateDependency } from './core';
 import { warnIfWriteInComputed } from './debug';
-import type { ReactiveNode } from './internal-types';
 import type { Signal } from './types';
 
 /**
@@ -16,7 +15,7 @@ export function signal<T>(initialValue: T): Signal<T>;
  */
 export function signal<T>(initialValue?: T): Signal<T> {
     let value = initialValue as T;
-    let deps: DepsSet<ReactiveNode> | undefined;
+    let deps: SourceDeps | undefined;
 
     /**
      * Read the signal value and track dependency
@@ -27,7 +26,7 @@ export function signal<T>(initialValue?: T): Signal<T> {
         // Fast path: if not tracked or no current computing, skip tracking
         if (tracked && currentComputing !== undefined) {
             // biome-ignore lint/suspicious/noAssignInExpressions: optimization
-            trackStateDependency((deps ??= new DepsSet<ReactiveNode>(read)), value);
+            trackStateDependency((deps ??= new SourceDeps(read)), value);
         }
         return value;
         // === END PULL PHASE ===

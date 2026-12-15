@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { flushEffects, setScheduler, signal } from '@slimlib/store';
+import { effect, flushEffects, setScheduler, signal } from '@slimlib/store';
 
 import { forEach } from '../src/for-each.ts';
 import { createElement, render } from '../src/index.ts';
@@ -27,6 +27,10 @@ const mount = factory => {
 };
 
 const liNodes = () => Array.from(document.querySelectorAll('li'));
+
+const recordRemoval = (removed, item) => node => {
+    if (node === null) removed.push(item());
+};
 
 describe('forEach — keyed list renderer', () => {
     it('1. initial render with 3 items', () => {
@@ -68,6 +72,33 @@ describe('forEach — keyed list renderer', () => {
         ]);
         flushEffects();
         expect(liNodes().map(n => n.textContent)).toEqual(['A', 'B']);
+    });
+
+    it('skips key lookups only for items that stay in the same slot', () => {
+        const a = { id: 'a', name: 'A' };
+        const b = { id: 'b', name: 'B' };
+        const c = { id: 'c', name: 'C' };
+        const items = signal([a, b]);
+        const key = vi.fn(item => item.id);
+        mount(() => forEach(items, key, item => createElement('li', null, () => item().name)));
+        const [first, second] = liNodes();
+
+        key.mockClear();
+        items.set([a, b, c]);
+        expect(key.mock.calls).toEqual([[c, 2]]);
+
+        const updated = { ...a, name: 'A2' };
+        key.mockClear();
+        items.set([updated, c, b]);
+        expect(key.mock.calls).toEqual([
+            [updated, 0],
+            [c, 1],
+            [b, 2],
+        ]);
+        const rows = liNodes();
+        expect(rows[0]).toBe(first);
+        expect(rows[2]).toBe(second);
+        expect(rows.map(row => row.textContent)).toEqual(['A2', 'C', 'B']);
     });
 
     it('3. remove middle item', () => {
@@ -123,6 +154,229 @@ describe('forEach — keyed list renderer', () => {
         expect(nb1).toBe(nb0);
         expect(nc1).toBe(nc0);
         expect(liNodes().map(n => n.textContent)).toEqual(['A', 'C', 'B']);
+    });
+
+    it('moves only the displaced nodes for a distant swap and a right rotation', () => {
+        const items = signal([0, 1, 2, 3, 4, 5, 6]);
+        mount(() =>
+            createElement(
+                'ul',
+                null,
+                forEach(
+                    items,
+                    id => id,
+                    item => createElement('li', null, item)
+                )
+            )
+        );
+        const nodes = liNodes();
+        const insert = vi.spyOn(document.querySelector('ul'), 'insertBefore');
+        const checkOrder = order => {
+            items.set(order);
+            const rows = liNodes();
+            expect(rows).toHaveLength(order.length);
+            for (const [i, id] of order.entries()) expect(rows[i]).toBe(nodes[id]);
+        };
+        try {
+            checkOrder([0, 5, 2, 3, 4, 1, 6]);
+            expect(insert).toHaveBeenCalledTimes(2);
+            insert.mockClear();
+            checkOrder([6, 0, 5, 2, 3, 4, 1]);
+            expect(insert).toHaveBeenCalledTimes(1);
+        } finally {
+            insert.mockRestore();
+        }
+    });
+
+    it('abandons a rotation if building a new row moves the list to another parent', () => {
+        const items = signal(['a', 'b', 'c']);
+        const container = document.createElement('ul');
+        const other = document.createDocumentFragment();
+        const removed = [];
+        const dispose = render(
+            () =>
+                forEach(
+                    items,
+                    id => id,
+                    item => {
+                        if (item() === 'd') other.append(...container.childNodes);
+                        return createElement('li', { ref: recordRemoval(removed, item) }, item());
+                    }
+                ),
+            container
+        );
+        mounted.push(dispose);
+        items.set(['c', 'a', 'b', 'd']);
+        expect(other.textContent).toBe('abc');
+        expect(removed.sort()).toEqual(['a', 'b', 'c', 'd']);
+    });
+
+    it('restores a rotated row that removes itself on reconnection', () => {
+        const items = signal(['a', 'b', 'c']);
+        const tag = uniqueTag('x-rotated-row');
+        let detach = false;
+        customElements.define(
+            tag,
+            class extends HTMLElement {
+                connectedCallback() {
+                    if (detach) {
+                        detach = false;
+                        this.remove();
+                    }
+                }
+            }
+        );
+        mount(() =>
+            forEach(
+                items,
+                id => id,
+                item => createElement(item() === 'c' ? tag : 'li', null, item())
+            )
+        );
+        const row = document.querySelector(tag);
+        detach = true;
+        items.set(['c', 'a', 'b']);
+        expect(document.body.firstElementChild).toBe(row);
+        expect(liNodes().map(node => node.textContent)).toEqual(['a', 'b']);
+    });
+
+    it('disposes rows when a connecting row moves itself and its predecessor out of the list', () => {
+        const items = signal(['c', 'a']);
+        const other = document.createDocumentFragment();
+        const tag = uniqueTag('x-move-pair');
+        const tick = signal(0);
+        const read = vi.fn(() => tick());
+        const removed = [];
+        customElements.define(
+            tag,
+            class extends HTMLElement {
+                connectedCallback() {
+                    other.append(this.previousSibling, this);
+                }
+            }
+        );
+        mount(() =>
+            forEach(
+                items,
+                id => id,
+                item =>
+                    createElement(item() === 'b' ? tag : 'li', { ref: recordRemoval(removed, item) }, () => {
+                        read();
+                        return item();
+                    })
+            )
+        );
+        items.set(['a', 'b', 'c']);
+        expect(other.textContent).toBe('ab');
+        expect(removed.sort()).toEqual(['a', 'b', 'c']);
+        read.mockClear();
+        tick.set(1);
+        expect(read).not.toHaveBeenCalled();
+    });
+
+    it('disposes removed rows in their most recent order and creates fresh rows for returning keys', () => {
+        const items = signal(['a', 'b', 'c', 'd']);
+        const removed = [];
+        mount(() =>
+            forEach(
+                items,
+                id => id,
+                (item, index) => createElement('li', { ref: recordRemoval(removed, item) }, () => `${item()}:${index()}`)
+            )
+        );
+        const [a, b, c, d] = liNodes();
+        items.set(['d', 'c', 'b', 'a']);
+        items.set(['a', 'e', 'c', 'f']);
+        expect(removed).toEqual(['d', 'b']);
+        expect(liNodes()[0]).toBe(a);
+        expect(liNodes()[2]).toBe(c);
+
+        items.set(['d', 'b', 'a']);
+        const rows = liNodes();
+        expect(removed).toEqual(['d', 'b', 'e', 'c', 'f']);
+        expect(rows[0]).not.toBe(d);
+        expect(rows[1]).not.toBe(b);
+        expect(rows[2]).toBe(a);
+        expect(rows.map(row => row.textContent)).toEqual(['d:0', 'b:1', 'a:2']);
+    });
+
+    it('restores moved indices and cleans up new rows after a key lookup fails', () => {
+        const items = signal(['a', 'b']);
+        const error = new Error('invalid key');
+        const removed = [];
+        mount(() =>
+            forEach(
+                items,
+                id => {
+                    if (id === 'invalid') throw error;
+                    return id;
+                },
+                (item, index) => createElement('li', { ref: recordRemoval(removed, item) }, () => `${item()}:${index()}`)
+            )
+        );
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+        try {
+            items.set(['b', 'c', 'invalid']);
+            expect(report).toHaveBeenCalledWith(error);
+        } finally {
+            report.mockRestore();
+        }
+        items.set(['a', 'b']);
+        expect(removed).toEqual(['c']);
+        expect(liNodes().map(row => row.textContent)).toEqual(['a:0', 'b:1']);
+    });
+
+    it('disposes a partially built row immediately when its body throws on a deferred update', async () => {
+        const items = signal(['a']);
+        const count = signal(0);
+        const error = new Error('row failed');
+        const failed = [];
+        const removed = [];
+        const click = vi.fn();
+        const deferred = vi.fn();
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+        setScheduler(queueMicrotask);
+        try {
+            const dispose = mount(() =>
+                forEach(
+                    items,
+                    id => id,
+                    item => {
+                        if (item() === 'b' && failed.length < 2) {
+                            effect(deferred);
+                            failed.push(createElement('button', { 'on:click': click, ref: recordRemoval(removed, item) }, count));
+                            throw error;
+                        }
+                        return createElement('li', null, () => item() + count());
+                    }
+                )
+            );
+            const [first] = liNodes();
+            for (let attempt = 1; attempt <= 2; ++attempt) {
+                items.set(['a', 'b']);
+                await Promise.resolve();
+                expect(report).toHaveBeenNthCalledWith(attempt, error);
+                expect(removed).toHaveLength(attempt);
+            }
+
+            items.set(['a', 'b']);
+            await Promise.resolve();
+            count.set(1);
+            await Promise.resolve();
+            expect(liNodes()[0]).toBe(first);
+            expect(liNodes().map(node => node.textContent)).toEqual(['a1', 'b1']);
+            for (const button of failed) {
+                button.click();
+                expect(button.textContent).toBe('0');
+            }
+            expect(click).not.toHaveBeenCalled();
+            expect(deferred).not.toHaveBeenCalled();
+            dispose();
+            expect(removed).toEqual(['b', 'b']);
+        } finally {
+            report.mockRestore();
+            setScheduler(fn => fn());
+        }
     });
 
     it('5. value update (same key, new value) updates body bindings; node identity preserved', () => {

@@ -1,31 +1,14 @@
 //@ts-nocheck
 
 /**
- * Multi-framework DOM rendering benchmark (mitata edition).
- *
- * Compares mini DOM renderers / reactive primitives that target similar
- * niches as @slimlib/jsx:
- *   - uhtml             — tagged-template literal renderer
- *   - nano-jsx          — tiny JSX renderer (driven here via h() to avoid a
- *                         JSX transform; this file stays .mjs)
- *   - @mastrojs/reactive — pre-rendered HTML + signals + ReactiveElement
- *   - @slimlib/jsx      — placeholder until createElement/render are implemented
- *
- * Scenarios (skipped automatically if a library can't express them cleanly):
- *   1. create-1000          — render 1000 <div>item N</div> into a fresh container
- *   2. update-1000          — pre-render 1000 items, then patch every text node
- *   3. custom-element-mount — define a small custom element once, mount 100 of it
- *
- * Run with: pnpm bench:browser
+ * Multi-framework DOM rendering benchmark, driven by bench-browser.mjs.
+ * Run with npm run bench or npm run bench-self.
  */
 
-const { bench, group, run, summary } = await import('mitata');
+import * as probe from './scheduler-probe.mjs';
 
-// Scheduler probe: intercepts queueMicrotask / rAF / setTimeout(0) so we can
-// drain each lib's deferred work uniformly inside the timed body. Records
-// per-(scenario, lib) call counts as a fairness fingerprint.
-const probe = await import('./scheduler-probe.mjs');
 const fingerprint = Object.create(null);
+const scheduleTask = globalThis.setTimeout.bind(globalThis);
 
 // Load adapters lazily so a single failed import doesn't kill the whole bench.
 async function safeImport(name, loader) {
@@ -37,42 +20,37 @@ async function safeImport(name, loader) {
     }
 }
 
-const uhtml = await safeImport('uhtml', () => import('uhtml'));
-const lighter = await safeImport('lighterhtml', () => import('lighterhtml'));
-const nano = await safeImport('nano-jsx', () => import('nano-jsx'));
-const mastro = await safeImport('@mastrojs/reactive', () => import('@mastrojs/reactive'));
-const lit = await safeImport('lit-html', () => import('lit-html'));
-const voby = await safeImport('voby', () => import('voby'));
-const vanMod = await safeImport('vanjs-core', () => import('vanjs-core'));
-const solidWeb = await safeImport('solid-js/web', () => import('solid-js/web'));
-const solidH = await safeImport('solid-js/h', () => import('solid-js/h'));
-const solid = await safeImport('solid-js', () => import('solid-js'));
-const preact = await safeImport('preact', () => import('preact'));
-const mithril = await safeImport('mithril', () => import('mithril'));
-const snabbdom = await safeImport('snabbdom', () => import('snabbdom'));
-const litRepeat = await safeImport('lit-html/directives/repeat', () => import('lit-html/directives/repeat.js'));
+const uhtml = BENCH_SELF_ONLY ? null : await safeImport('uhtml', () => import('uhtml'));
+const lighter = BENCH_SELF_ONLY ? null : await safeImport('lighterhtml', () => import('lighterhtml'));
+const nano = BENCH_SELF_ONLY ? null : await safeImport('nano-jsx', () => import('nano-jsx'));
+const mastro = BENCH_SELF_ONLY ? null : await safeImport('@mastrojs/reactive', () => import('@mastrojs/reactive'));
+const lit = BENCH_SELF_ONLY ? null : await safeImport('lit-html', () => import('lit-html'));
+const voby = BENCH_SELF_ONLY ? null : await safeImport('voby', () => import('voby'));
+const vanMod = BENCH_SELF_ONLY ? null : await safeImport('vanjs-core', () => import('vanjs-core'));
+const solidWeb = BENCH_SELF_ONLY ? null : await safeImport('solid-js/web', () => import('solid-js/web'));
+const solidH = BENCH_SELF_ONLY ? null : await safeImport('solid-js/h', () => import('solid-js/h'));
+const solid = BENCH_SELF_ONLY ? null : await safeImport('solid-js', () => import('solid-js'));
+const preact = BENCH_SELF_ONLY ? null : await safeImport('preact', () => import('preact'));
+const mithril = BENCH_SELF_ONLY ? null : await safeImport('mithril', () => import('mithril'));
+const snabbdom = BENCH_SELF_ONLY ? null : await safeImport('snabbdom', () => import('snabbdom'));
+const litRepeat = BENCH_SELF_ONLY ? null : await safeImport('lit-html/directives/repeat', () => import('lit-html/directives/repeat.js'));
 const slimlibJsx = await safeImport('@slimlib/jsx', () => import('../src/index.ts'));
 const slimlibForEach = await safeImport('@slimlib/jsx/for-each', () => import('../src/for-each.ts'));
 const slimlibStore = await safeImport('@slimlib/store', () => import('@slimlib/store'));
 
-// @slimlib/jsx does not call flushEffects() internally — the library is
-// scheduler-agnostic and leaves commit timing to @slimlib/store's scheduler
-// (default: queueMicrotask). In a synchronous benchmark we must drain effects
-// manually. `drainSlimlib` is `let` so the sync-scheduler wrapper can swap it
-// for a no-op while it owns the scheduler; the default adapter always sees
-// the real drain function.
-let drainSlimlib = slimlibStore?.flushEffects ? () => slimlibStore.flushEffects() : () => {};
-const realDrainSlimlib = drainSlimlib;
-const noopDrainSlimlib = () => {};
+// Resolve queueMicrotask at scheduling time so the shared probe can drain
+// Store's scheduled work along with the other adapters' work.
+const scheduleSlimlibMicrotask = callback => queueMicrotask(callback);
+slimlibStore?.setScheduler(scheduleSlimlibMicrotask);
 
-const reactMod = await safeImport('react', () => import('react'));
-const reactDomClient = await safeImport('react-dom/client', () => import('react-dom/client'));
-const reactDom = await safeImport('react-dom', () => import('react-dom'));
-const vueMod = await safeImport('vue', () => import('vue'));
-const svelteMod = await safeImport('svelte', () => import('svelte'));
-const svelteListMod = await safeImport('svelte:List', () => import('./svelte-adapter/List.svelte'));
-const svelteKeyedMod = await safeImport('svelte:KeyedList', () => import('./svelte-adapter/KeyedList.svelte'));
-const svelteDeepTreeMod = await safeImport('svelte:DeepTreeApp', () => import('./svelte-adapter/DeepTreeApp.svelte'));
+const reactMod = BENCH_SELF_ONLY ? null : await safeImport('react', () => import('react'));
+const reactDomClient = BENCH_SELF_ONLY ? null : await safeImport('react-dom/client', () => import('react-dom/client'));
+const reactDom = BENCH_SELF_ONLY ? null : await safeImport('react-dom', () => import('react-dom'));
+const vueMod = BENCH_SELF_ONLY ? null : await safeImport('vue', () => import('vue'));
+const svelteMod = BENCH_SELF_ONLY ? null : await safeImport('svelte', () => import('svelte'));
+const svelteListMod = BENCH_SELF_ONLY ? null : await safeImport('svelte:List', () => import('./svelte-adapter/List.svelte'));
+const svelteKeyedMod = BENCH_SELF_ONLY ? null : await safeImport('svelte:KeyedList', () => import('./svelte-adapter/KeyedList.svelte'));
+const svelteDeepTreeMod = BENCH_SELF_ONLY ? null : await safeImport('svelte:DeepTreeApp', () => import('./svelte-adapter/DeepTreeApp.svelte'));
 
 // ----- adapters -------------------------------------------------------------
 
@@ -1362,7 +1340,6 @@ const slimlibAdapter =
                         },
                         state.c,
                     );
-                    drainSlimlib();
                 },
             },
             update1000: {
@@ -1382,12 +1359,10 @@ const slimlibAdapter =
                         },
                         c,
                     );
-                    drainSlimlib();
                     return { c, v, dispose };
                 },
                 run(state) {
                     state.v.set(state.v() + 1);
-                    drainSlimlib();
                 },
                 teardown(state) {
                     state.dispose?.();
@@ -1412,7 +1387,6 @@ const slimlibAdapter =
                     state.dispose?.();
                     resetContainer(state.c);
                     state.dispose = render(() => h(SlimDeepNode, { depth: DEEP_DEPTH, label: '0' }), state.c);
-                    drainSlimlib();
                 },
             },
             // deep-tree-update: Strategy B — reactive label at the root signal feeds every leaf.
@@ -1430,12 +1404,10 @@ const slimlibAdapter =
                         return h('div', null, children);
                     }
                     const dispose = render(() => h(DeepReactive, { depth: DEEP_DEPTH, suffix: '' }), c);
-                    drainSlimlib();
                     return { c, label, dispose };
                 },
                 run(state) {
                     state.label.set(state.label() === 'A' ? 'B' : 'A');
-                    drainSlimlib();
                 },
                 teardown(state) {
                     state.dispose?.();
@@ -1452,26 +1424,18 @@ const slimlibAdapter =
 
 // @slimlib/jsx (sync scheduler) ------------------------------------------
 // Wraps slimlibAdapter so each setup/run/teardown switches the @slimlib/store
-// scheduler to a synchronous one (fn => fn()) and restores the default
-// (queueMicrotask captured before any probe patching) afterwards. This lets
-// us measure the cost of skipping the default microtask batch without
-// affecting the default-scheduler @slimlib/jsx run.
+// scheduler to a synchronous one (fn => fn()) and restores microtask
+// batching afterwards.
 const slimlibSyncAdapter =
     slimlibAdapter &&
     slimlibStore &&
     (() => {
         const { setScheduler } = slimlibStore;
-        // Capture the original queueMicrotask before the probe ever patches it.
-        const defaultSched = queueMicrotask.bind(globalThis);
         const syncSched = fn => fn();
         function withSync(fn) {
             return function (...args) {
                 setScheduler(syncSched);
-                drainSlimlib = noopDrainSlimlib;
-                const restore = () => {
-                    setScheduler(defaultSched);
-                    drainSlimlib = realDrainSlimlib;
-                };
+                const restore = () => setScheduler(scheduleSlimlibMicrotask);
                 let returnedPromise = false;
                 try {
                     const r = fn.apply(this, args);
@@ -2012,7 +1976,7 @@ function makeKeyedAdapter(name, init, apply) {
             setup() {
                 const c = makeContainer();
                 const ctx = init(c);
-                return { ctx, toggle: false };
+                return { c, ctx, toggle: false };
             },
             run(state) {
                 state.toggle = !state.toggle;
@@ -2209,7 +2173,7 @@ const vobyKeyed =
                               h(For, { values: sig }, item => h('div', {}, item.label)),
                               c
                           );
-                          return { ctx: { sig, dispose }, toggle: false };
+                          return { c, ctx: { sig, dispose }, toggle: false };
                       },
                       async run(state) {
                           state.toggle = !state.toggle;
@@ -2253,7 +2217,7 @@ const solidKeyed =
                           const c = makeContainer();
                           const [items, setItems] = createSignal(baseItems);
                           const dispose = render(() => h(For, { each: items }, item => h('div', {}, item.label)), c);
-                          return { ctx: { setItems, dispose }, toggle: false };
+                          return { c, ctx: { setItems, dispose }, toggle: false };
                       },
                       async run(state) {
                           state.toggle = !state.toggle;
@@ -2326,7 +2290,7 @@ const snabbdomKeyed = snabbdom
                       const c = makeContainer();
                       const slot = c.appendChild(document.createElement('div'));
                       const vnode = patch(slot, tmpl(baseItems));
-                      return { ctx: { vnode }, toggle: false };
+                      return { c, ctx: { vnode }, toggle: false };
                   },
                   run(state) {
                       state.toggle = !state.toggle;
@@ -2375,13 +2339,11 @@ const slimlibForEachKeyed =
                                   ),
                               c
                           );
-                          drainSlimlib();
-                          return { ctx: { items, dispose }, toggle: false };
+                          return { c, ctx: { items, dispose }, toggle: false };
                       },
                       run(state) {
                           state.toggle = !state.toggle;
                           state.ctx.items.set(state.toggle ? orderB : baseItems);
-                          drainSlimlib();
                       },
                       teardown(state) {
                           state.ctx.dispose?.();
@@ -2404,16 +2366,11 @@ const slimlibForEachKeyedSync =
     slimlibForEachKeyed && slimlibStore
         ? (() => {
               const { setScheduler } = slimlibStore;
-              const defaultSched = queueMicrotask.bind(globalThis);
               const syncSched = fn => fn();
               function withSync(fn) {
                   return function (...args) {
                       setScheduler(syncSched);
-                      drainSlimlib = noopDrainSlimlib;
-                      const restore = () => {
-                          setScheduler(defaultSched);
-                          drainSlimlib = realDrainSlimlib;
-                      };
+                      const restore = () => setScheduler(scheduleSlimlibMicrotask);
                       let returnedPromise = false;
                       try {
                           const r = fn.apply(this, args);
@@ -2603,7 +2560,7 @@ const keyedAdapters = [
 
 // ----- scenario registration ---------------------------------------------
 
-const keyedSkips = [
+const keyedSkips = BENCH_SELF_ONLY ? [] : [
     ['vanjs-core', 'no keyed reconciliation primitive'],
     ['@mastrojs/reactive', 'HTML+signal model, no list reconciliation'],
 ];
@@ -2636,28 +2593,14 @@ for (const adapter of allAdapters) {
     if (!spec || adapter.skip) continue;
     try {
         const state = spec.setup();
-        const maybe = spec.run(state);
-        if (maybe && typeof maybe.then === 'function') await maybe;
+        await spec.run(state);
         const got = state.c.querySelectorAll('span').length;
         if (got !== DEEP_LEAVES) {
             console.warn(`[bench] deep-tree probe: ${adapter.name} produced ${got} leaves, expected ${DEEP_LEAVES}`);
         } else {
             console.log(`[bench] deep-tree probe: ${adapter.name} ok (${got} leaves)`);
         }
-        if (typeof spec.teardown === 'function') {
-            try {
-                spec.teardown(state);
-            } catch {
-                /* ignore */
-            }
-        } else {
-            try {
-                state.dispose?.();
-            } catch {
-                /* ignore */
-            }
-            state.c?.remove?.();
-        }
+        disposeState(spec, state);
     } catch (err) {
         console.warn(`[bench] deep-tree probe: ${adapter.name} threw: ${err.message}`);
     }
@@ -2672,8 +2615,7 @@ for (const adapter of allAdapters) {
     if (!spec || adapter.skip) continue;
     try {
         const state = spec.setup();
-        const maybe = spec.run(state);
-        if (maybe && typeof maybe.then === 'function') await maybe;
+        await spec.run(state);
         const spans = state.c.querySelectorAll('span');
         const text = spans[0]?.textContent ?? '';
         const leavesOk = spans.length === DEEP_LEAVES;
@@ -2683,20 +2625,7 @@ for (const adapter of allAdapters) {
         } else {
             console.log(`[bench] deep-tree-update probe: ${adapter.name} ok (${spans.length} leaves, firstText="${text}")`);
         }
-        if (typeof spec.teardown === 'function') {
-            try {
-                spec.teardown(state);
-            } catch {
-                /* ignore */
-            }
-        } else {
-            try {
-                state.dispose?.();
-            } catch {
-                /* ignore */
-            }
-            state.c?.remove?.();
-        }
+        disposeState(spec, state);
     } catch (err) {
         console.warn(`[bench] deep-tree-update probe: ${adapter.name} threw: ${err.message}`);
     }
@@ -2707,7 +2636,7 @@ for (const adapter of allAdapters) {
 // cycle 5. If cycle 5 is more than 2× slower than cycle 1 the per-setup
 // signal isolation is broken — most likely a subscriber leak — and the
 // numbers for that lib×scenario are flagged.
-const fairnessTargets = [
+const fairnessTargets = BENCH_SELF_ONLY ? [] : [
     ['voby', 'update-1000', vobyAdapter?.update1000],
     ['voby', 'deep-tree-update', vobyAdapter?.deepTreeUpdate],
     ['solid-js', 'deep-tree-update', solidAdapter?.deepTreeUpdate],
@@ -2728,20 +2657,7 @@ for (const [libName, scenario, spec] of fairnessTargets) {
             if (maybe && typeof maybe.then === 'function') await maybe;
             const t1 = performance.now();
             samples[cycle] = t1 - t0;
-            if (typeof spec.teardown === 'function') {
-                try {
-                    spec.teardown(state);
-                } catch {
-                    /* ignore */
-                }
-            } else {
-                try {
-                    state.dispose?.();
-                } catch {
-                    /* ignore */
-                }
-                state.c?.remove?.();
-            }
+            disposeState(spec, state);
         }
         const c1 = samples[0];
         const c5 = samples[4];
@@ -2758,14 +2674,6 @@ for (const [libName, scenario, spec] of fairnessTargets) {
         console.warn(`[fairness] ${libName} ${scenario} threw: ${err.message}`);
     }
 }
-
-const scenarios = [
-    ['create-1000', allAdapters.map(a => ({ adapter: a, spec: a.create1000 }))],
-    ['update-1000', allAdapters.map(a => ({ adapter: a, spec: a.update1000 }))],
-    ['custom-element-mount', allAdapters.map(a => ({ adapter: a, spec: a.customElement }))],
-    ['deep-tree', allAdapters.map(a => ({ adapter: a, spec: a.deepTree }))],
-    ['deep-tree-update', allAdapters.map(a => ({ adapter: a, spec: a.deepTreeUpdate }))],
-];
 
 // ---- unified DOM-commit smoke test (replaces per-lib startup probes) ----
 // For each adapter that exposes an `update1000` spec we set up, dispatch
@@ -2788,12 +2696,8 @@ try {
             const ok = before !== after && after.length > 0;
             console.log(`[probe] ${adapter.name.padEnd(22)} update-1000 commit: ${ok ? 'ok ' : 'FAIL'}  (Δlen=${after.length - before.length})`);
             if (!ok) console.warn(`[probe] ${adapter.name}: probe.drain() did not produce a visible commit; numbers may be unreliable`);
-            if (typeof spec.teardown === 'function') {
-                try { spec.teardown(state); } catch { /* ignore */ }
-            } else {
-                try { state.dispose?.(); } catch { /* ignore */ }
-                state.c?.remove?.();
-            }
+            disposeState(spec, state);
+            await probe.drain();
         } catch (err) {
             console.warn(`[probe] ${adapter.name} update-1000 smoke failed: ${err.message}`);
         }
@@ -2802,151 +2706,119 @@ try {
     probe.disarm();
 }
 
-// Arm the scheduler probe for the duration of the bench. Every timed body
-// runs the adapter's `spec.run()` and then awaits `probe.drain()`, so we
-// uniformly include the cost of any scheduled microtask / rAF / setTimeout(0)
-// work in the measurement. We also snapshot per-(scenario, lib) call counts
-// on the first armed run as a fairness fingerprint, emitted alongside the CSV.
-probe.arm();
+const scenarios = [
+    ['create-1000', 'create1000', allAdapters],
+    ['update-1000', 'update1000', allAdapters],
+    ['custom-element-mount', 'customElement', allAdapters],
+    ['deep-tree', 'deepTree', allAdapters],
+    ['deep-tree-update', 'deepTreeUpdate', allAdapters],
+    ['swap-rows', 'swapRows', keyedAdapters],
+    ['shuffle-1000', 'shuffle1000', keyedAdapters],
+    ['append-tail-1000', 'appendTail', keyedAdapters],
+    ['prepend-head-1000', 'prependHead', keyedAdapters],
+    ['update-tail-1000', 'updateTail', keyedAdapters],
+];
 
-function makeBenchBody(adapter, scenarioName, spec) {
-    const key = `${scenarioName}:${adapter.name}`;
-    let fingerprinted = false;
-    return function* () {
+function disposeState(spec, state) {
+    try {
+        if (spec.teardown) spec.teardown(state);
+        else if (state.dispose) state.dispose();
+        else state.ctx?.dispose?.();
+    } finally {
+        state.c.remove();
+    }
+}
+
+async function measure(spec, key) {
+    const attempts = 5;
+    // Some workloads alternate between two states, such as adding and removing a row.
+    const iterations = 2;
+    let fastest = Infinity;
+    for (let attempt = 0; attempt < attempts; attempt++) {
         const state = spec.setup();
-        // Drain any work scheduled during setup so it doesn't bleed into the
-        // first iteration's fingerprint. Generator-context — sync drain only.
         try {
-            probe.drainSync();
-        } catch {
-            /* ignore */
-        }
-        // Sync warmup (we're inside a generator). The first yielded iteration
-        // also drains async-style and captures the fingerprint.
-        for (let i = 0; i < 2; i++) {
-            try {
-                spec.run(state);
-                probe.drainSync();
-            } catch {
-                /* ignore warmup errors */
-            }
-        }
-        yield async () => {
-            if (!fingerprinted) probe.resetCounts();
-            const r = spec.run(state);
-            if (r && typeof r.then === 'function') await r;
             await probe.drain();
-            if (!fingerprinted) {
-                fingerprint[key] = probe.counts();
-                fingerprinted = true;
+            const recordFingerprint = fingerprint[key] === undefined;
+            if (recordFingerprint) probe.resetCounts();
+            const start = performance.now();
+            for (let i = 0; i < iterations; i++) {
+                const pending = spec.run(state);
+                if (pending && typeof pending.then === 'function') await pending;
+                await probe.drain();
             }
-        };
-    };
-}
-
-for (const [scenarioName, entries] of scenarios) {
-    group(scenarioName, () => {
-        summary(() => {
-            for (const { adapter, spec } of entries) {
-                if (!spec) {
-                    console.warn(`[bench] ${adapter.name} skips ${scenarioName} (not applicable)`);
-                    continue;
-                }
-                if (adapter.skip) {
-                    console.warn(`[bench] ${adapter.name} skips ${scenarioName}: ${adapter.skipReason}`);
-                    continue;
-                }
-                bench(adapter.name, makeBenchBody(adapter, scenarioName, spec)).gc('inner');
-            }
-        });
-    });
-}
-
-for (const scenarioName of ['swap-rows', 'shuffle-1000', 'append-tail-1000', 'prepend-head-1000', 'update-tail-1000']) {
-    group(scenarioName, () => {
-        summary(() => {
-            for (const adapter of keyedAdapters) {
-                const spec =
-                    scenarioName === 'swap-rows' ? adapter.swapRows :
-                    scenarioName === 'shuffle-1000' ? adapter.shuffle1000 :
-                    scenarioName === 'append-tail-1000' ? adapter.appendTail :
-                    scenarioName === 'prepend-head-1000' ? adapter.prependHead :
-                    adapter.updateTail;
-                if (!spec) continue;
-                bench(adapter.name, makeBenchBody(adapter, scenarioName, spec)).gc('inner');
-            }
-            for (const [name, reason] of keyedSkips) {
-                console.warn(`[bench] ${name} skips ${scenarioName}: ${reason}`);
-            }
-        });
-    });
-}
-
-const runResult = await run();
-probe.disarm();
-
-// ---- Scheduler probe fingerprint (per scenario × lib call counts) -------
-console.log('[probe] scheduler call fingerprint (first armed run of each lib×scenario):');
-for (const scenarioName of ['create-1000', 'update-1000', 'custom-element-mount', 'deep-tree', 'deep-tree-update', 'swap-rows', 'shuffle-1000', 'append-tail-1000', 'prepend-head-1000', 'update-tail-1000']) {
-    for (const adapter of allAdapters) {
-        const key = `${scenarioName}:${adapter.name}`;
-        const c = fingerprint[key];
-        if (!c) continue;
-        console.log(`[probe] ${scenarioName.padEnd(22)} ${adapter.name.padEnd(22)} microtask=${c.microtask} raf=${c.raf} timeout0=${c.timeout0}`);
-    }
-}
-
-// ---- CSV emission --------------------------------------------------------
-// mitata returns { context, benchmarks, layout }. Each entry in `benchmarks`
-// is a trial with { alias, group, runs: [{ stats }] }; `layout[group].name`
-// is the scenario group label. `stats.samples` and `stats.avg` are in
-// nanoseconds — we convert to milliseconds to match store/results.csv.
-
-const scenarioOrder = ['create-1000', 'update-1000', 'custom-element-mount', 'deep-tree', 'deep-tree-update', 'swap-rows', 'shuffle-1000', 'append-tail-1000', 'prepend-head-1000', 'update-tail-1000'];
-const libOrder = allAdapters.map(a => a.name);
-
-// scenario -> lib -> { mean, variance, n } (all in ms / ms²)
-const table = new Map();
-for (const trial of runResult.benchmarks) {
-    const scenario = runResult.layout?.[trial.group]?.name;
-    if (!scenario) continue;
-    const run0 = trial.runs?.[0];
-    const stats = run0?.stats;
-    if (!stats || !Array.isArray(stats.samples) || stats.samples.length === 0) continue;
-    const samplesMs = stats.samples.map(ns => ns / 1e6);
-    const n = samplesMs.length;
-    const mean = samplesMs.reduce((s, x) => s + x, 0) / n;
-    let varSum = 0;
-    for (const x of samplesMs) varSum += (x - mean) * (x - mean);
-    const variance = varSum / n;
-    if (!table.has(scenario)) table.set(scenario, new Map());
-    table.get(scenario).set(trial.alias, { mean, variance, n });
-}
-
-const fmt = x => x.toFixed(4);
-const headerCols = ['test'];
-for (const lib of libOrder) {
-    headerCols.push(`${lib}_mean`, `${lib}_variance`, `${lib}_n`);
-}
-const rows = [headerCols.join(',')];
-let scenarioCount = 0;
-for (const scenario of scenarioOrder) {
-    const byLib = table.get(scenario);
-    if (!byLib) continue;
-    scenarioCount++;
-    const cells = [scenario];
-    for (const lib of libOrder) {
-        const r = byLib.get(lib);
-        if (!r) {
-            cells.push('', '', '');
-            continue;
+            const elapsed = (performance.now() - start) / iterations;
+            fastest = Math.min(fastest, elapsed);
+            if (recordFingerprint) fingerprint[key] = probe.counts();
+        } finally {
+            disposeState(spec, state);
+            await probe.drain();
         }
-        cells.push(fmt(r.mean), fmt(r.variance), String(r.n));
     }
-    rows.push(cells.join(','));
+    return fastest;
 }
-const csv = rows.join('\n') + '\n';
 
-console.log(`[bench-results] ${JSON.stringify({ scenarioOrder, libOrder, csv, scenarioCount })}`);
+export async function runBenchmarks({ runs, warmups }) {
+    const workloads = scenarios.map(([name, method, adapters]) => {
+        const entries = [];
+        for (const adapter of adapters) {
+            const spec = adapter[method];
+            if (spec && !adapter.skip) entries.push({ adapter, spec, samples: [] });
+            else if (adapters === allAdapters) {
+                console.warn(`[bench] ${adapter.name} skips ${name} (${adapter.skipReason ?? 'not applicable'})`);
+            }
+        }
+        if (adapters === keyedAdapters) {
+            for (const [lib, reason] of keyedSkips) console.warn(`[bench] ${lib} skips ${name}: ${reason}`);
+        }
+        return { name, entries };
+    });
 
-console.log('[bench-done]');
+    probe.arm();
+    try {
+        for (let run = 0; run < warmups + runs; run++) {
+            const warming = run < warmups;
+            console.log(warming ? `--- Warmup ${run + 1} of ${warmups} ---` : `--- Run ${run - warmups + 1} of ${runs} ---`);
+            for (const { name, entries } of workloads) {
+                for (const { adapter, spec, samples } of entries) {
+                    const key = `${name}:${adapter.name}`;
+                    let elapsed;
+                    try {
+                        elapsed = await measure(spec, key);
+                    } catch (error) {
+                        throw new Error(`${name} failed for ${adapter.name}: ${error.message}`, { cause: error });
+                    }
+                    if (!warming) samples.push(elapsed);
+                }
+                // Give browser tasks and native timers a turn outside the measurement.
+                await new Promise(resolve => scheduleTask(resolve, 0));
+                await probe.drain();
+            }
+            globalThis.gc?.();
+        }
+    } finally {
+        probe.disarm();
+    }
+
+    console.log('[probe] scheduler calls in the first two iterations of each workload');
+    for (const [key, { microtask, raf, timeout0 }] of Object.entries(fingerprint)) {
+        console.log(`[probe] ${key} microtask=${microtask} raf=${raf} timeout0=${timeout0}`);
+    }
+
+    const libOrder = allAdapters.map(adapter => adapter.name);
+    const headers = ['test', ...libOrder.flatMap(lib => [`${lib}_mean`, `${lib}_variance`, `${lib}_n`])];
+    const rows = workloads.map(({ name, entries }) => {
+        const byLib = new Map(entries.map(({ adapter, samples }) => [adapter.name, samples]));
+        return [
+            name,
+            ...libOrder.flatMap(lib => {
+                const samples = byLib.get(lib);
+                if (!samples) return ['', '', ''];
+                const n = samples.length;
+                const mean = samples.reduce((sum, time) => sum + time, 0) / n;
+                const variance = n < 2 ? 0 : samples.reduce((sum, time) => sum + (time - mean) ** 2, 0) / (n - 1);
+                return [mean.toFixed(4), variance.toFixed(8), n];
+            }),
+        ];
+    });
+    return [headers, ...rows].map(row => row.join(',')).join('\n') + '\n';
+}

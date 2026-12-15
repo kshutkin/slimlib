@@ -96,6 +96,15 @@ describe('render lifecycle', () => {
 });
 
 describe('createElement — static rendering', () => {
+    it('creates an HTML element when props are omitted', () => {
+        expect(createElement('div')).toBeInstanceOf(HTMLDivElement);
+    });
+
+    it('accepts undefined props with or without children', () => {
+        expect(createElement('div', undefined)).toBeInstanceOf(HTMLDivElement);
+        expect(createElement('div', undefined, 'hello').textContent).toBe('hello');
+    });
+
     it('creates an element with text child', () => {
         mount(() => createElement('div', null, 'hello'));
         expect(document.body.innerHTML).toBe('<div>hello</div>');
@@ -151,6 +160,12 @@ describe('Prop / attribute / property handling', () => {
     it('falls back to setAttribute when no setter exists', () => {
         mount(() => createElement('div', { 'data-foo': 'bar' }));
         expect(document.querySelector('div').getAttribute('data-foo')).toBe('bar');
+    });
+
+    it('ignores setters inherited from Object.prototype for plain props', () => {
+        const div = createElement('div', { ['__proto__']: 'plain' });
+        expect(div.getAttribute('__proto__')).toBe('plain');
+        expect(Object.getPrototypeOf(div)).toBe(HTMLDivElement.prototype);
     });
 
     it('handles boolean attributes via IDL setter (disabled)', () => {
@@ -225,7 +240,28 @@ describe('Reactive props', () => {
         expect(div.className).toBe('a');
     });
 
-    it('does not poison cache with null when element is rendered before customElements.define', () => {
+    it('falls back to an attribute when an upgrade shadows an inherited setter', () => {
+        const tag = 'x-readonly-title';
+        const title = signal('initial');
+        mount(() => createElement(tag, { title }));
+        const el = document.querySelector(tag);
+        title.set('before');
+        expect(el.title).toBe('before');
+
+        customElements.define(
+            tag,
+            class extends HTMLElement {
+                get title() {
+                    return 'readonly';
+                }
+            }
+        );
+        title.set('after');
+        expect(el.title).toBe('readonly');
+        expect(el.getAttribute('title')).toBe('after');
+    });
+
+    it('discovers a setter added by a custom element upgrade', () => {
         const tag = 'my-upgrade-el';
         const foo = signal('initial');
         mount(() => createElement(tag, { foo }));

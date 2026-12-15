@@ -226,15 +226,17 @@ scope(undefined, null);
 // calling scope disposes it
 myScope();
 
-// setActiveScope accepts Scope or undefined
+// setActiveScope accepts a scope, an effect owner, or undefined
 setActiveScope(myScope);
+setActiveScope(activeScope);
 setActiveScope(undefined);
 
 // @ts-expect-error - setActiveScope does not accept null
 setActiveScope(null);
 
-// activeScope is Scope | undefined
-const currentScope: Scope | undefined = activeScope;
+const currentScope: ScopeParent | undefined = activeScope;
+// @ts-expect-error - the active owner does not expose the callable Scope API
+currentScope?.();
 
 // ScopeFunction type is available
 const _scopeFunc: ScopeFunction = myScope;

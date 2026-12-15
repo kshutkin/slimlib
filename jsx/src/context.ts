@@ -1,8 +1,8 @@
 import { DEV } from 'esm-env';
 
-import { activeScope, getParentScope } from '@slimlib/store';
+import { activeScope, getParentScope, registerScopeCleanup } from '@slimlib/store';
 
-import type { Scope, ScopeParent } from '@slimlib/store';
+import type { ScopeParent } from '@slimlib/store';
 import type { Child, Props } from './types';
 
 declare const contextType: unique symbol;
@@ -50,10 +50,15 @@ export const Provider = <T>(props: ProviderProps<T>): Child => {
         if (DEV && activeScope === undefined) {
             throw new Error('Provider must be rendered inside a scope');
         }
-        let values = (activeScope as Scope)[contextValuesSymbol] as ContextValues | undefined;
+        const owner = activeScope as ScopeParent;
+        let values = owner[contextValuesSymbol] as ContextValues | undefined;
         if (values === undefined) {
-            values = Object.create(findContextValues(activeScope as Scope) ?? null) as ContextValues;
-            (activeScope as Scope)[contextValuesSymbol] = values;
+            values = Object.create(findContextValues(owner) ?? null) as ContextValues;
+            owner[contextValuesSymbol] = values;
+            // Bindings reuse their owner across evaluations. Only providers need a reset.
+            registerScopeCleanup(owner, () => {
+                owner[contextValuesSymbol] = undefined;
+            });
         }
         values[props.context] = props.value;
         return props.children();

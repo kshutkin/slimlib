@@ -17,7 +17,7 @@
  *
  * NOT intercepted:
  *   - Promise.resolve().then(cb)  — patching native Promise breaks everything
- *     downstream (including mitata's own awaits). Adapters that rely on this
+ *     downstream (including the benchmark runner). Adapters that rely on this
  *     path settle via the trailing `await Promise.resolve()` in drain().
  *   - MessageChannel               — not used by any current adapter.
  *   - setInterval                  — not a batching primitive.
@@ -165,30 +165,6 @@ export async function drain() {
         }
     } finally {
         if (mo) mo.disconnect();
-    }
-}
-
-// Synchronous drain — no Promise checkpoint. Use from generator-bench setup
-// blocks where `await` is illegal. Flushes intercepted primitives only.
-export function drainSync() {
-    if (!STATE.armed) throw new Error('scheduler-probe: not armed');
-    let iter = 0;
-    const MAX = 100;
-    while (STATE.microtask.length || STATE.raf.length || STATE.timeout0.length) {
-        if (++iter > MAX) throw new Error('scheduler-probe: drainSync did not quiesce');
-        if (STATE.microtask.length) {
-            const batch = STATE.microtask.splice(0);
-            for (const cb of batch) cb();
-        }
-        if (STATE.raf.length) {
-            const batch = STATE.raf.splice(0);
-            const ts = performance.now();
-            for (const { cb } of batch) cb(ts);
-        }
-        if (STATE.timeout0.length) {
-            const batch = STATE.timeout0.splice(0);
-            for (const { cb, args } of batch) cb(...args);
-        }
     }
 }
 

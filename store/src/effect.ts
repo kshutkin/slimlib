@@ -1,10 +1,20 @@
-import { batchedAddNew, checkSources, clearSources, EMPTY_DEPS, endTracking, scheduleFlush, startTracking, tracked } from './core';
+import {
+    batchedAddNew,
+    checkSources,
+    clearSources,
+    createNode,
+    endTracking,
+    noopGetter,
+    scheduleFlush,
+    startTracking,
+    tracked,
+} from './core';
 import { cycleMessage, registerEffect, unregisterEffect, warnIfNoActiveScope } from './debug';
-import { type DisposerNode, registerDisposer, unlinkDisposer } from './disposer-list';
+import { type DisposerList, drainDisposers, getList, initOwner, unlinkDisposer } from './disposer-list';
 import { Flag } from './flags';
 import { activeScope, setActiveScope } from './globals';
 import { trackSymbol } from './symbols';
-import type { EffectDisposer, ReactiveNode } from './internal-types';
+import type { DisposalOwner } from './internal-types';
 import type { EffectCleanup } from './types';
 
 // biome-ignore lint/suspicious/noConstEnum: optimization
@@ -36,13 +46,8 @@ const enum EffectOptionsValues {
  *    contract are identical.
  *
  * Implications worth knowing:
- *  - Both modes run the callback with `activeScope` set to the scope that
- *    was active when `effect()` was called. This holds for the first run
- *    and every subsequent re-run, so sub-scopes and grandchild effects
- *    default-parent to the creation scope consistently.
- *  - `EAGER` makes signal mutations that synchronously trigger an effect
- *    cycle visible at the call site. With `DEFERRED` they're noticed only
- *    once the flush runs.
+ *  - Both modes make the effect the active owner while its callback runs.
+ *    Nested effects and scopes are disposed when that effect stops.
  *  - Choosing `EAGER` does not change re-run semantics; only the first run is
  *    promoted from a microtask to inline execution. The dispose function
  *    and cleanup-return contract are identical between modes.
@@ -67,6 +72,10 @@ let effectCreationCounter = 0;
 /**
  * Creates a reactive effect that runs when dependencies change.
  *
+ * If the active owner is already disposed, both modes skip setup and return a no-op disposer.
+ * If the effect stops during its callback, subsequent reads do not subscribe it
+ * and any cleanup returned by the callback runs immediately.
+ *
  * @param callback - Function to run; may return an {@link EffectCleanup} to be
  *                   invoked before each re-run and on dispose.
  * @param eager    - One of {@link EffectOptions}. Default `DEFERRED` schedules
@@ -80,32 +89,27 @@ let effectCreationCounter = 0;
  */
 // biome-ignore lint/suspicious/noConfusingVoidType: void is semantically correct here - callback may return nothing or a cleanup function
 export const effect = (callback: () => void | EffectCleanup, eager: EffectOptions = EffectOptionsValues.DEFERRED): (() => void) => {
-    let disposed = false;
+    const parent = activeScope;
+    let head: DisposerList | undefined;
+    if (parent !== undefined) {
+        head = getList(parent);
+        if (head === undefined) return noopGetter;
+    }
 
     // Register effect for GC tracking (only in DEV mode)
     const gcToken = registerEffect();
 
     // Warn if effect is created without an active scope (only in DEV mode when enabled)
-    warnIfNoActiveScope(activeScope);
-
-    // Declare node first so the runner closure can capture it.
-    // The variable will be assigned before the runner is ever called.
-    let node: ReactiveNode;
-
-    const effectScope = activeScope;
+    warnIfNoActiveScope(parent);
 
     // Define the runner function BEFORE creating the node so that $_fn
     // is a function from the start (Fix #1: avoids hidden class transition
     // from undefined → function on the $_fn field).
     const runner = () => {
-        // Skip if effect was disposed (may still be in batched queue from before disposal)
-        if (disposed) {
-            return;
-        }
-
-        // Cycle detection: if this node is already being computed, we have a cycle
         const flags = node.$_flags;
-        if ((flags & Flag.COMPUTING) !== 0) {
+        if ((flags & (Flag.DISPOSED | Flag.COMPUTING)) !== 0) {
+            // A queued effect can be disposed while its callback is still running.
+            if ((flags & Flag.DISPOSED) !== 0) return;
             throw new Error(cycleMessage);
         }
 
@@ -120,83 +124,71 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
             // If false, sources didn't change - clear CHECK flag and skip
             // If true, sources changed or errored - proceed to run
             if (!checkSources(node.$_sources)) {
-                node.$_flags = flags & ~Flag.CHECK;
+                // Preserve DISPOSED if a computed stopped this effect without changing value.
+                node.$_flags &= ~Flag.CHECK;
                 return;
             }
+            // Refreshing a computed can dispose this effect and run its cleanup.
+            if ((node.$_flags & Flag.DISPOSED) !== 0) return;
         }
 
         const previousScope = activeScope;
         const prevTracked = tracked;
         const prev = startTracking(node);
-        setActiveScope(effectScope);
+        setActiveScope(dispose);
 
         // ----------------------------------------------------------------
         // PULL PHASE: Execute effect and track dependencies
         // ----------------------------------------------------------------
         try {
-            // Run previous cleanup if it exists (stored in $_value)
-            if (typeof node.$_value === 'function') {
-                (node.$_value as EffectCleanup)();
+            // A child cleanup can stop this effect while the previous subtree drains.
+            const cleanup = node.$_value;
+            if (cleanup !== undefined) {
+                node.$_value = undefined;
+                cleanup();
+                if ((node.$_flags & Flag.DISPOSED) !== 0) return;
             }
-            // Run the callback and store new cleanup in $_value
-            // (callback will PULL values from signals/state/computed)
-            node.$_value = callback();
+            const nextCleanup = callback();
+            if (typeof nextCleanup === 'function') {
+                // Disposal may have finished before the callback returned its cleanup.
+                if ((node.$_flags & Flag.DISPOSED) !== 0) nextCleanup();
+                else node.$_value = nextCleanup;
+            }
         } finally {
             setActiveScope(previousScope);
             endTracking(node, prev, prevTracked);
         }
     };
 
-    // Create effect node as a plain object with IDENTICAL initial field types
-    // as computed nodes to ensure V8 hidden class monomorphism (Fix #2):
-    //   $_deps:   shared empty DepsSet (never used for effects)
-    //   $_fn:     runner (function, same as computed's getter)
-    //   $_equals: Object.is (function, same as computed's equality comparator)
-    //
-    // $_value: stores cleanup function returned by the effect callback
-    // $_stamp: creation order counter for effect scheduling
-    node = {
-        $_sources: [],
-        $_deps: EMPTY_DEPS,
-        $_flags: Flag.DIRTY | Flag.EFFECT,
-        $_skipped: 0,
-        $_version: 0,
-        $_value: undefined as unknown,
-        $_stamp: ++effectCreationCounter,
-        $_fn: runner,
-        $_equals: Object.is,
-    } as unknown as ReactiveNode;
+    const effectId = ++effectCreationCounter;
+    const node = createNode<EffectCleanup>(Flag.DIRTY | Flag.EFFECT, effectId, runner, Object.is);
 
-    const effectId = node.$_stamp;
-
-    const dispose: EffectDisposer = (flag = undefined) => {
+    const dispose = ((flag?: symbol) => {
         // Manual disposal may be followed by scope disposal or cleanup re-entry.
-        if (!disposed) {
+        const children = dispose[trackSymbol] as DisposerList | null | undefined;
+        if (children !== undefined) {
             registration = unlinkDisposer(registration, flag);
-            // Mark as disposed to prevent running if still in batched queue
-            disposed = true;
+            dispose[trackSymbol] = undefined;
+            node.$_flags |= Flag.DISPOSED;
+            // Cleanup can write to our sources. Detach first so it cannot queue this effect.
+            clearSources(node);
             // Unregister from GC tracking (only in DEV mode)
             unregisterEffect(gcToken);
-            try {
-                // Run cleanup if it exists (stored in $_value)
-                if (typeof node.$_value === 'function') {
-                    (node.$_value as EffectCleanup)();
-                }
-            } finally {
-                clearSources(node);
-            }
+            if (children !== null) drainDisposers(children);
+            // A retained disposer must release the final cleanup even if it throws.
+            const cleanup = node.$_value;
+            node.$_value = undefined;
+            if (cleanup !== undefined) cleanup();
         }
-    };
+    }) as DisposalOwner;
 
-    const disposers = effectScope?.[trackSymbol] as DisposerNode | undefined;
-    let registration = disposers === undefined ? undefined : registerDisposer(disposers, dispose);
+    let registration = initOwner(dispose, parent, head);
 
     // ----------------------------------------------------------------
     // Initial scheduling (triggers first PULL when flush runs)
     // ----------------------------------------------------------------
     // Trigger first run via batched queue
     // node is already dirty
-    // and effect is for sure with the latest id so we directly adding without the sort
     if (eager === EffectOptionsValues.DEFERRED) {
         batchedAddNew(node, effectId);
         scheduleFlush();
