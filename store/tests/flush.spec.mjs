@@ -9,6 +9,7 @@ import {
     setActiveScope,
     setMaxFlushIterations,
     setScheduler,
+    signal,
     state,
 } from '../src/index.js';
 
@@ -514,6 +515,62 @@ describe('setScheduler', () => {
         expect(log).toEqual(expected);
         await Promise.resolve();
         expect(log).toEqual(expected);
+    });
+
+    it('does not schedule an effect when its final cleanup resets its source and throws', () => {
+        const schedule = vi.fn();
+        setScheduler(schedule);
+        const value = signal(1);
+        const failure = new Error('cleanup');
+        const stop = effect(() => {
+            value();
+            return () => {
+                value.set(0);
+                throw failure;
+            };
+        });
+        flushEffects();
+        schedule.mockClear();
+
+        expect(stop).toThrow(failure);
+        expect(value()).toBe(0);
+        value.set(2);
+        expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it('detaches a running effect before a child cleanup writes to its computed source', () => {
+        const schedule = vi.fn(flush => flush());
+        setScheduler(schedule);
+        const store = state({ value: 1 });
+        const doubled = computed(() => store.value * 2);
+        const reset = () => {
+            store.value = 0;
+        };
+
+        effect(() => {
+            doubled();
+            effect(() => reset, EffectOptions.EAGER);
+            testScope();
+        }, EffectOptions.EAGER);
+
+        expect(doubled()).toBe(0);
+        expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it('still notifies live subscribers when cleanup writes to a shared computed source', () => {
+        setScheduler(flush => flush());
+        const value = signal(1);
+        const doubled = computed(() => value() * 2);
+        const seen = [];
+        const stop = effect(() => {
+            doubled();
+            return () => value.set(0);
+        }, EffectOptions.EAGER);
+        effect(() => seen.push(doubled()), EffectOptions.EAGER);
+
+        stop();
+        value.set(2);
+        expect(seen).toEqual([2, 0, 4]);
     });
 
     it('skips a queued rerun without reporting a cycle when a running eager effect stops', () => {

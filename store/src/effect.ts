@@ -170,17 +170,15 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
             registration = unlinkDisposer(registration, flag);
             dispose[trackSymbol] = undefined;
             node.$_flags |= Flag.DISPOSED;
+            // Cleanup can write to our sources. Detach first so it cannot queue this effect.
+            clearSources(node);
             // Unregister from GC tracking (only in DEV mode)
             unregisterEffect(gcToken);
-            try {
-                if (children !== null) drainDisposers(children);
-                // A retained disposer must release the final cleanup even if it throws.
-                const cleanup = node.$_value;
-                node.$_value = undefined;
-                if (typeof cleanup === 'function') cleanup();
-            } finally {
-                clearSources(node);
-            }
+            if (children !== null) drainDisposers(children);
+            // A retained disposer must release the final cleanup even if it throws.
+            const cleanup = node.$_value;
+            node.$_value = undefined;
+            if (typeof cleanup === 'function') cleanup();
         }
     }) as DisposalOwner;
 
