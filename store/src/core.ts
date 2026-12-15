@@ -61,6 +61,8 @@ export const trackSource = (consumer: ReactiveNode, source: SourceLink['$_source
     const existing = previous === undefined ? consumer.$_sources : previous.$_nextDep;
 
     if (existing === undefined || existing.$_source !== source) {
+        // Disposal clears every link, so only a new observation can resubscribe a stopped effect.
+        if ((consumer.$_flags & Flag.DISPOSED) !== 0) return;
         // Unlink the old suffix immediately and keep dropped computeds live in case they are read again.
         if (existing !== undefined) clearSources(consumer, previous, true);
         if (

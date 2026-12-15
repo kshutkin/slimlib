@@ -35,4 +35,7 @@ export const enum Flag {
 
     // PUSH PHASE: Keep upstream subscriptions until the outermost tracking run ends.
     PENDING_NON_LIVE = 1 << 8,
+
+    // A stopped effect may still be on the computation stack.
+    DISPOSED = 1 << 9,
 }

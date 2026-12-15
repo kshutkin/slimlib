@@ -73,6 +73,8 @@ let effectCreationCounter = 0;
  * Creates a reactive effect that runs when dependencies change.
  *
  * If the active owner is already disposed, both modes skip setup and return a no-op disposer.
+ * If the effect stops during its callback, subsequent reads do not subscribe it
+ * and any cleanup returned by the callback runs immediately.
  *
  * @param callback - Function to run; may return an {@link EffectCleanup} to be
  *                   invoked before each re-run and on dispose.
@@ -126,7 +128,8 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
             // If false, sources didn't change - clear CHECK flag and skip
             // If true, sources changed or errored - proceed to run
             if (!checkSources(node.$_sources)) {
-                node.$_flags = flags & ~Flag.CHECK;
+                // Preserve DISPOSED if a computed stopped this effect without changing value.
+                node.$_flags &= ~Flag.CHECK;
                 return;
             }
             // Refreshing a computed can dispose this effect and run its cleanup.
@@ -149,9 +152,12 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
                 cleanup();
                 if (dispose[trackSymbol] === undefined) return;
             }
-            // Run the callback and store new cleanup in $_value
-            // (callback will PULL values from signals/state/computed)
-            node.$_value = callback();
+            const nextCleanup = callback();
+            if (typeof nextCleanup === 'function') {
+                // Disposal may have finished before the callback returned its cleanup.
+                if (dispose[trackSymbol] === undefined) nextCleanup();
+                else node.$_value = nextCleanup;
+            }
         } finally {
             setActiveScope(previousScope);
             endTracking(node, prev, prevTracked);
@@ -167,6 +173,7 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
         if (children !== undefined) {
             registration = unlinkDisposer(registration, flag);
             dispose[trackSymbol] = undefined;
+            node.$_flags |= Flag.DISPOSED;
             // Unregister from GC tracking (only in DEV mode)
             unregisterEffect(gcToken);
             try {

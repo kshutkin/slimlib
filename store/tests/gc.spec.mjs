@@ -130,6 +130,29 @@ describe('garbage collection', () => {
         dispose();
     });
 
+    it.each([
+        EffectOptions.DEFERRED,
+        EffectOptions.EAGER,
+    ])('releases an effect that reads a live signal after stopping (mode: %i)', async mode => {
+        const value = signal(0);
+        const ref = (() => {
+            const callback = () => {
+                testScope();
+                value();
+            };
+            effect(callback, mode);
+            flushEffects();
+            return new WeakRef(callback);
+        })();
+        for (let i = 0; i < 10; i++) {
+            await flushPromises();
+            forceGC();
+            if (ref.deref() === undefined) break;
+        }
+        expect(ref.deref()).toBeUndefined();
+        expect(value()).toBe(0);
+    });
+
     it.each([false, true])('releases the final cleanup while its disposer stays reachable (throws: %s)', async throws => {
         const failure = new Error('Final cleanup failed');
         let calls = 0;

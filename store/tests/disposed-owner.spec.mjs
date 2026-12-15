@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     activeScope,
+    computed,
     disposeScopeChildren,
     EffectOptions,
     effect,
@@ -10,11 +11,12 @@ import {
     scope,
     setScheduler,
     signal,
+    state,
 } from '../src/index.js';
 
 const { EAGER, DEFERRED } = EffectOptions;
 
-describe('creation under a disposed owner', () => {
+describe('disposed owners', () => {
     afterEach(() => {
         setScheduler(queueMicrotask);
         vi.restoreAllMocks();
@@ -85,6 +87,89 @@ describe('creation under a disposed owner', () => {
         flushEffects();
         expect(nested).not.toHaveBeenCalled();
         expect(deferred).not.toHaveBeenCalled();
+    });
+
+    it.each([DEFERRED, EAGER])('stops tracking immediately when the running effect loses its owner in mode %i', mode => {
+        const owner = scope();
+        const before = signal(0);
+        const after = signal(0);
+        const schedule = vi.fn();
+        setScheduler(schedule);
+        owner(() => {
+            effect(() => {
+                before();
+                owner();
+                after();
+                after.set(1);
+            }, mode);
+        });
+        expect(schedule).toHaveBeenCalledTimes(mode === DEFERRED ? 1 : 0);
+        schedule.mockClear();
+        flushEffects();
+        before.set(1);
+        after.set(2);
+        flushEffects();
+        expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it.each([DEFERRED, EAGER])('runs cleanup returned after disposal immediately and only once in mode %i', mode => {
+        const owner = scope();
+        const events = [];
+        let stop;
+        owner(() => {
+            stop = effect(() => {
+                effect(() => () => events.push('child'), EAGER);
+                owner();
+                events.push('continued');
+                return () => events.push('cleanup');
+            }, mode);
+        });
+        flushEffects();
+        expect(events).toEqual(['child', 'continued', 'cleanup']);
+        stop();
+        owner();
+        expect(events).toHaveLength(3);
+    });
+
+    it('does not resume tracking a stopped effect when a nested computed returns', () => {
+        const owner = scope();
+        const source = state({ value: 0 });
+        const other = signal(0);
+        const derived = computed(() => other());
+        const close = computed(() => owner());
+        const schedule = vi.fn();
+        setScheduler(schedule);
+        owner(() => {
+            effect(() => {
+                close();
+                derived();
+                return () => source.value;
+            }, EAGER);
+        });
+        other.set(1);
+        source.value++;
+        flushEffects();
+        expect(schedule).not.toHaveBeenCalled();
+    });
+
+    it('reports a throwing cleanup once when an effect stops itself on rerun', () => {
+        const tick = signal(0);
+        const firstCleanup = vi.fn();
+        const failure = new Error('late cleanup');
+        const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const stop = effect(() => {
+            if (tick() === 0) return firstCleanup;
+            stop();
+            return () => {
+                throw failure;
+            };
+        }, EAGER);
+        tick.set(1);
+        flushEffects();
+        stop();
+        expect(firstCleanup).toHaveBeenCalledOnce();
+        expect(report).toHaveBeenCalledExactlyOnceWith(failure);
+        expect(activeScope).toBeUndefined();
     });
 
     it('keeps new effects when only the current children of a live owner are disposed', () => {

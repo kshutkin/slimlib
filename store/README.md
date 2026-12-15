@@ -203,6 +203,8 @@ In both modes, the effect becomes `activeScope` while its callback runs. The eff
 
 A scope or effect can be disposed while its callback is still running. If you create an effect while that disposed owner is still active, both modes skip setup and return a no-op disposer.
 
+If an effect stops during its own callback, the callback can finish. Further reads no longer subscribe the effect, and any cleanup it returns runs immediately, exactly once.
+
 The constants are also available as raw numeric literals (`0`, `1`). Internal slimlib packages pass the literal to keep the `EffectOptions` struct out of their bundle; library consumers should prefer the named constants for readability.
 
 For managing multiple effects, use a `scope`:
