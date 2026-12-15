@@ -106,14 +106,10 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
     // is a function from the start (Fix #1: avoids hidden class transition
     // from undefined → function on the $_fn field).
     const runner = () => {
-        // Skip if effect was disposed (may still be in batched queue from before disposal)
-        if (dispose[trackSymbol] === undefined) {
-            return;
-        }
-
-        // Cycle detection: if this node is already being computed, we have a cycle
         const flags = node.$_flags;
-        if ((flags & Flag.COMPUTING) !== 0) {
+        if ((flags & (Flag.DISPOSED | Flag.COMPUTING)) !== 0) {
+            // A queued effect can be disposed while its callback is still running.
+            if ((flags & Flag.DISPOSED) !== 0) return;
             throw new Error(cycleMessage);
         }
 
@@ -133,7 +129,7 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
                 return;
             }
             // Refreshing a computed can dispose this effect and run its cleanup.
-            if (dispose[trackSymbol] === undefined) return;
+            if ((node.$_flags & Flag.DISPOSED) !== 0) return;
         }
 
         const previousScope = activeScope;
@@ -150,12 +146,12 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
             if (typeof cleanup === 'function') {
                 node.$_value = undefined;
                 cleanup();
-                if (dispose[trackSymbol] === undefined) return;
+                if ((node.$_flags & Flag.DISPOSED) !== 0) return;
             }
             const nextCleanup = callback();
             if (typeof nextCleanup === 'function') {
                 // Disposal may have finished before the callback returned its cleanup.
-                if (dispose[trackSymbol] === undefined) nextCleanup();
+                if ((node.$_flags & Flag.DISPOSED) !== 0) nextCleanup();
                 else node.$_value = nextCleanup;
             }
         } finally {

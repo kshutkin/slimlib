@@ -516,6 +516,21 @@ describe('setScheduler', () => {
         expect(log).toEqual(expected);
     });
 
+    it('skips a queued rerun without reporting a cycle when a running eager effect stops', () => {
+        const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const store = state({ value: 0 });
+        const run = vi.fn(() => {
+            store.value++;
+            testScope();
+            flushEffects();
+        });
+
+        effect(run, EffectOptions.EAGER);
+
+        expect(run).toHaveBeenCalledOnce();
+        expect(consoleError).not.toHaveBeenCalled();
+    });
+
     it('retains the re-entry error when an eager first run manually flushes its own rerun', () => {
         const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
         const store = state({ value: 0 });
