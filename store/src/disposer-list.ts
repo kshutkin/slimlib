@@ -1,4 +1,3 @@
-import { activeScope } from './globals';
 import { parentSymbol, skipScopeRemoval, trackSymbol } from './symbols';
 import type { DisposalOwner, EffectDisposer } from './internal-types';
 import type { EffectCleanup, ScopeParent } from './types';
@@ -16,8 +15,7 @@ export class DisposerList extends DisposerNode {
     $_cleanups?: EffectCleanup | EffectCleanup[];
 }
 
-const getList = (owner: ScopeParent | undefined): DisposerList | undefined => {
-    if (owner == null) return;
+export const getList = (owner: ScopeParent): DisposerList | undefined => {
     let head = owner[trackSymbol] as DisposerList | null | undefined;
     if (head === null) {
         head = new DisposerList(owner as DisposalOwner);
@@ -26,11 +24,14 @@ const getList = (owner: ScopeParent | undefined): DisposerList | undefined => {
     return head;
 };
 
-export const registerOwner = (owner: DisposalOwner, parent = activeScope): DisposerNode | undefined => {
+export const initOwner = (
+    owner: DisposalOwner,
+    parent: ScopeParent | undefined,
+    head: DisposerList | undefined
+): DisposerNode | undefined => {
     // null is an empty live owner. undefined closes registration permanently.
     owner[trackSymbol] = null;
     owner[parentSymbol] = parent;
-    const head = getList(parent);
     if (head === undefined) return;
     const previous = head.$_previous;
     const node = new DisposerNode(owner, head, previous);
@@ -41,6 +42,7 @@ export const registerOwner = (owner: DisposalOwner, parent = activeScope): Dispo
 
 /** @internal Register a cleanup after child disposal, in registration order. */
 export const registerScopeCleanup = (owner: ScopeParent | undefined, cleanup: () => void): void => {
+    if (owner == null) return;
     const head = getList(owner);
     if (head !== undefined) {
         const current = head.$_cleanups;

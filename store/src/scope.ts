@@ -1,4 +1,4 @@
-import { type DisposerList, drainDisposers, registerOwner, registerScopeCleanup, unlinkDisposer } from './disposer-list';
+import { type DisposerList, drainDisposers, getList, initOwner, registerScopeCleanup, unlinkDisposer } from './disposer-list';
 import { activeScope, setActiveScope } from './globals';
 import { parentSymbol, skipScopeRemoval, trackSymbol } from './symbols';
 import type { OnDisposeCallback, Scope, ScopeCallback, ScopeParent } from './types';
@@ -8,6 +8,18 @@ import type { OnDisposeCallback, Scope, ScopeCallback, ScopeParent } from './typ
  * Effects created within a scope callback are automatically tracked and disposed together
  */
 export const scope = (callback?: ScopeCallback, parent?: Scope): Scope => {
+    const owner = parent ?? activeScope;
+    let head: DisposerList | undefined;
+    if (owner !== undefined) {
+        head = getList(owner);
+        if (head === undefined) {
+            // A closed child still has its own identity, parent link and chaining API.
+            const closed = ((cb?: ScopeCallback) => (cb ? closed : undefined)) as Scope;
+            closed[parentSymbol] = owner;
+            return closed;
+        }
+    }
+
     const onDispose: OnDisposeCallback = cleanup => registerScopeCleanup(run, cleanup);
 
     const run = ((cb?: ScopeCallback | symbol) => {
@@ -36,9 +48,7 @@ export const scope = (callback?: ScopeCallback, parent?: Scope): Scope => {
         return run;
     }) as Scope;
 
-    let registration = registerOwner(run, parent);
-
-    // Run initial callback if provided
+    let registration = initOwner(run, owner, head);
     if (callback) {
         run(callback);
     }

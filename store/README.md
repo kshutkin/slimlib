@@ -201,6 +201,8 @@ When to stick with `DEFERRED`:
 
 In both modes, the effect becomes `activeScope` while its callback runs. The effect owns nested effects and scopes created during its runs. They survive re-runs and are disposed when the effect stops.
 
+A scope or effect can be disposed while its callback is still running. If you create an effect while that disposed owner is still active, both modes skip setup and return a no-op disposer.
+
 The constants are also available as raw numeric literals (`0`, `1`). Internal slimlib packages pass the literal to keep the `EffectOptions` struct out of their bundle; library consumers should prefer the named constants for readability.
 
 For managing multiple effects, use a `scope`:
@@ -256,7 +258,7 @@ ctx();
 - `ctx(callback)` - Runs callback in scope context, returns `ctx` for chaining
 - `ctx()` - Disposes scope and all tracked effects, returns `undefined`
 
-**Note:** All operations on a disposed scope are safe no-ops. Disposing multiple times, extending, or registering cleanup handlers after disposal will silently do nothing. Cleanup handlers only run once.
+**Note:** All operations on a disposed scope are safe no-ops. Disposing multiple times, extending, or registering cleanup handlers after disposal will silently do nothing. Cleanup handlers only run once. A child scope created with a disposed parent starts disposed and skips its initial callback.
 
 ##### Hierarchical Scopes
 

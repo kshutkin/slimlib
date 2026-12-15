@@ -1,6 +1,16 @@
-import { batchedAddNew, checkSources, clearSources, createNode, endTracking, scheduleFlush, startTracking, tracked } from './core';
+import {
+    batchedAddNew,
+    checkSources,
+    clearSources,
+    createNode,
+    endTracking,
+    noopGetter,
+    scheduleFlush,
+    startTracking,
+    tracked,
+} from './core';
 import { cycleMessage, registerEffect, unregisterEffect, warnIfNoActiveScope } from './debug';
-import { type DisposerList, drainDisposers, registerOwner, unlinkDisposer } from './disposer-list';
+import { type DisposerList, drainDisposers, getList, initOwner, unlinkDisposer } from './disposer-list';
 import { Flag } from './flags';
 import { activeScope, setActiveScope } from './globals';
 import { trackSymbol } from './symbols';
@@ -62,6 +72,8 @@ let effectCreationCounter = 0;
 /**
  * Creates a reactive effect that runs when dependencies change.
  *
+ * If the active owner is already disposed, both modes skip setup and return a no-op disposer.
+ *
  * @param callback - Function to run; may return an {@link EffectCleanup} to be
  *                   invoked before each re-run and on dispose.
  * @param eager    - One of {@link EffectOptions}. Default `DEFERRED` schedules
@@ -75,11 +87,18 @@ let effectCreationCounter = 0;
  */
 // biome-ignore lint/suspicious/noConfusingVoidType: void is semantically correct here - callback may return nothing or a cleanup function
 export const effect = (callback: () => void | EffectCleanup, eager: EffectOptions = EffectOptionsValues.DEFERRED): (() => void) => {
+    const parent = activeScope;
+    let head: DisposerList | undefined;
+    if (parent !== undefined) {
+        head = getList(parent);
+        if (head === undefined) return noopGetter;
+    }
+
     // Register effect for GC tracking (only in DEV mode)
     const gcToken = registerEffect();
 
     // Warn if effect is created without an active scope (only in DEV mode when enabled)
-    warnIfNoActiveScope(activeScope);
+    warnIfNoActiveScope(parent);
 
     // Define the runner function BEFORE creating the node so that $_fn
     // is a function from the start (Fix #1: avoids hidden class transition
@@ -162,7 +181,7 @@ export const effect = (callback: () => void | EffectCleanup, eager: EffectOption
         }
     }) as DisposalOwner;
 
-    let registration = registerOwner(dispose);
+    let registration = initOwner(dispose, parent, head);
 
     // ----------------------------------------------------------------
     // Initial scheduling (triggers first PULL when flush runs)

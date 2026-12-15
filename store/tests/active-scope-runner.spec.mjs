@@ -247,6 +247,33 @@ describe('effects own their nested effects and scopes', () => {
 });
 
 describe('disposing the current children of a live binding', () => {
+    it('ignores cleanup registration without an owner', () => {
+        const cleanup = vi.fn();
+        registerScopeCleanup(undefined, cleanup);
+        expect(cleanup).not.toHaveBeenCalled();
+    });
+
+    it('looks up the parent registry once per new effect or scope', () => {
+        const owner = scope();
+        let reads = 0;
+        const parent = new Proxy(owner, {
+            get(target, key) {
+                if (key === trackSymbol) reads++;
+                return target[key];
+            },
+        });
+        setActiveScope(parent);
+        try {
+            effect(() => {}, EffectOptions.EAGER);
+            expect(reads).toBe(1);
+            scope();
+            expect(reads).toBe(2);
+        } finally {
+            setActiveScope(undefined);
+            owner();
+        }
+    });
+
     it('stores one cleanup directly and promotes it to an ordered array on the second registration', () => {
         const owner = scope();
         const events = [];

@@ -1,46 +1,5 @@
 # Technical debt
 
-## Effects created in a disposed active scope remain live
-
-Status: deferred.
-
-Disposing a scope closes its registry. An enclosing scope callback or effect runner restores the previous `activeScope` when it returns. An effect created between disposal and that return can run without a scope registration.
-
-### Scenario
-
-```js
-import { effect, EffectOptions, flushEffects, scope, signal } from '@slimlib/store';
-
-const value = signal(0);
-const owner = scope();
-let runs = 0;
-
-owner(() => {
-    owner();
-    effect(() => {
-        value();
-        runs++;
-    }, EffectOptions.EAGER);
-});
-
-value.set(1);
-flushEffects();
-owner(); // The late effect requires its own disposer.
-// runs === 2; the effect remains subscribed.
-```
-
-The same situation can occur when an eager effect disposes its own scope and continues running, or when teardown callbacks create effects while the disposed scope remains active.
-
-### Workaround
-
-Finish creating owned effects before disposing the scope. If code can create an effect after its owner has been disposed, retain and call the effect's individual disposer rather than relying on another scope-disposal call.
-
-### Proposed fix and validation
-
-- Define the policy for creating effects under a disposed active owner: reject creation, return an inert disposer, or give the effect another explicit owner. Silently ignoring the callback is an observable API decision.
-- Use the closed registry to detect a disposed active scope at creation time. Account for child, effect, and scope cleanup callbacks.
-- Cover eager and deferred creation after explicit disposal inside an active callback, creation during teardown, repeated scope disposal, and queued work. Preserve existing teardown order and exception isolation.
-
 ## Object accessors bypass reactive input tracking
 
 Status: deferred; implementation unchanged. Review finding #3.
